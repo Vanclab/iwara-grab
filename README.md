@@ -57,6 +57,10 @@
 - 不支持倍速、字幕、投屏
 - 自签证书，无法通过应用商店更新
 
+## 更新日志
+
+见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## License
 
 MIT，见 [LICENSE](LICENSE)。
