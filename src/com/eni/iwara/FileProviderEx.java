@@ -29,6 +29,7 @@ public class FileProviderEx extends ContentProvider {
         if (n.endsWith(".mkv")) return "video/x-matroska";
         if (n.endsWith(".mov")) return "video/quicktime";
         if (n.endsWith(".mp4")) return "video/mp4";
+        if (n.endsWith(".apk")) return "application/vnd.android.package-archive";
         return "application/octet-stream";
     }
 

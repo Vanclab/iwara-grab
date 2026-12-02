@@ -16,6 +16,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 import android.os.Bundle;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
@@ -84,12 +85,16 @@ public class MainActivity extends Activity {
     private static final int[] PORTS = { 443, 2053, 8443 };
     private static volatile String[] CF_IPS = BUILTIN_IPS;
     private static volatile String dnsSource = "内置";
+    private static volatile long lastResolveAt = 0;
+    private static volatile String lastGoodIp = null;
     private LinearLayout homeView;
     private View settingsView;
     private TextView setDirText, setCacheText, setVersionText, setLatestText;
     private Button updateBtn;
     private volatile String latestTag = null;
     private volatile String latestUrl = null;
+    private volatile String updateAssetUrl = null;
+    private volatile long updateAssetSize = 0;
     private boolean checkedOnce = false;
     private static final String REPO = "Vanclab/iwara-grab";
     private static final String REPO_URL = "https://github.com/Vanclab/iwara-grab";
@@ -104,8 +109,10 @@ public class MainActivity extends Activity {
     private int pageIndex = 0;
     private int totalPages = 1;
     private Button page1, page2, page3, page4, page5;
-    private Button modeTag, modeAuthor, modeLink;
-    private String searchMode = "tag";
+    private Button modeTitle, modeTag, modeAuthor, modeLink;
+    private String searchMode = "title";
+    private volatile String fetchPath = "videos";
+    private volatile int knownTotal = -1;
     private View rankingView;
     private Button tabRank, winToday, winWeek, winYear, metLikes, metViews;
     private ListView rankList;
@@ -114,6 +121,14 @@ public class MainActivity extends Activity {
     private final List<VideoItem> rankResults = new ArrayList<VideoItem>();
     private String rankWindow = "today";
     private String rankMetric = "likes";
+    private LinearLayout rankSelectBar;
+    private TextView rankSelectCount;
+    private Button rankMore;
+    private String selScope = "search";
+    private final List<VideoItem> rankAll = new ArrayList<VideoItem>();
+    private final List<VideoItem> rankFetched = new ArrayList<VideoItem>();
+    private int rankPagesFetched = 0;
+    private boolean rankRunning = false;
     private int pageStart = 0;
     private boolean hasMore = false;
     private int fetchPage = 0;
@@ -1010,7 +1025,8 @@ public class MainActivity extends Activity {
         updateBtn = flatButton("检查更新", new View.OnClickListener() {
             public void onClick(View x) {
                 if (latestUrl != null && compareVer(stripV(latestTag), versionName()) > 0) {
-                    openUrl(latestUrl);
+                    if (updateAssetUrl != null) downloadAndInstall();
+                    else openUrl(latestUrl);
                 } else {
                     checkUpdate(true);
                 }
@@ -1165,6 +1181,19 @@ public class MainActivity extends Activity {
                     JSONObject o = new JSONObject(body);
                     latestTag = o.optString("tag_name", "");
                     latestUrl = o.optString("html_url", REPO_URL);
+                    updateAssetUrl = null;
+                    updateAssetSize = 0;
+                    JSONArray assets = o.optJSONArray("assets");
+                    if (assets != null) {
+                        for (int i = 0; i < assets.length(); i++) {
+                            JSONObject a = assets.getJSONObject(i);
+                            if (a.optString("name", "").endsWith(".apk")) {
+                                updateAssetUrl = a.optString("browser_download_url", "");
+                                updateAssetSize = a.optLong("size", 0);
+                                break;
+                            }
+                        }
+                    }
                     final boolean newer = compareVer(stripV(latestTag), versionName()) > 0;
                     ui.post(new Runnable() {
                         public void run() {
@@ -1184,6 +1213,98 @@ public class MainActivity extends Activity {
                 }
             }
         }).start();
+    }
+
+    private void downloadAndInstall() {
+        if (updateAssetUrl == null) { openUrl(latestUrl); return; }
+        if (setLatestText != null) setLatestText.setText("开始下载…");
+        if (updateBtn != null) updateBtn.setEnabled(false);
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    Http r = open(updateAssetUrl, null);
+                    File dir = getCacheDir();
+                    File tmp = new File(dir, "update.apk.tmp");
+                    File out = new File(dir, "update.apk");
+                    FileOutputStream fos = new FileOutputStream(tmp);
+                    byte[] buf = new byte[65536];
+                    final long[] total = new long[] { 0 };
+                    int n;
+                    int lastPct = -10;
+                    while ((n = r.body.read(buf)) > 0) {
+                        fos.write(buf, 0, n);
+                        total[0] += n;
+                        if (updateAssetSize > 0) {
+                            int pct = (int) (total[0] * 100 / updateAssetSize);
+                            if (pct - lastPct >= 5) {
+                                lastPct = pct;
+                                final int p = pct;
+                                final long got = total[0];
+                                ui.post(new Runnable() {
+                                    public void run() {
+                                        if (setLatestText != null) setLatestText.setText(
+                                                "下载中 " + p + "%（" + human(got) + "）");
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    fos.close();
+                    r.close();
+                    if (updateAssetSize > 0 && total[0] != updateAssetSize) {
+                        throw new Exception("大小不符 " + total[0] + "/" + updateAssetSize);
+                    }
+                    if (out.exists()) out.delete();
+                    if (!tmp.renameTo(out)) throw new Exception("写文件失败");
+                    ui.post(new Runnable() {
+                        public void run() {
+                            if (updateBtn != null) updateBtn.setEnabled(true);
+                            if (setLatestText != null) setLatestText.setText("下载完成，调起安装…");
+                            installApk();
+                        }
+                    });
+                } catch (final Throwable e) {
+                    ui.post(new Runnable() {
+                        public void run() {
+                            if (updateBtn != null) updateBtn.setEnabled(true);
+                            if (setLatestText != null) setLatestText.setText(
+                                    "下载失败：" + String.valueOf(e.getMessage()));
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void installApk() {
+        try {
+            boolean canInstall = true;
+            if (Build.VERSION.SDK_INT >= 26) {
+                try {
+                    Object r = getPackageManager().getClass()
+                            .getMethod("canRequestPackageInstalls").invoke(getPackageManager());
+                    canInstall = Boolean.TRUE.equals(r);
+                } catch (Throwable e) { canInstall = true; }
+            }
+            if (!canInstall) {
+                toast("请先允许本应用安装未知应用");
+                Intent st = new Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES",
+                        Uri.parse("package:" + getPackageName()));
+                st.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(st);
+                return;
+            }
+            File apk = new File(getCacheDir(), "update.apk");
+            if (!apk.exists()) { toast("安装包不见了"); return; }
+            Uri uri = Uri.parse("content://com.eni.iwara.files" + apk.getAbsolutePath());
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            toast("已调起安装器");
+        } catch (Throwable e) {
+            toast("安装器启动失败：" + String.valueOf(e.getMessage()));
+        }
     }
 
     private void openUrl(String url) {
@@ -1250,7 +1371,7 @@ public class MainActivity extends Activity {
         v.addView(t);
 
         TextView hint = new TextView(this);
-        hint.setText("标题关键词（按标签搜）/ @作者名 / 作者主页链接");
+        hint.setText("标题关键词 / Tag / @作者名 / 作者主页链接");
         hint.setTextSize(12);
         hint.setTextColor(Color.parseColor("#7A736C"));
         hint.setPadding(0, dp(3), 0, dp(8));
@@ -1279,21 +1400,29 @@ public class MainActivity extends Activity {
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
         modeRow.setPadding(0, dp(8), 0, 0);
 
+        modeTitle = new Button(this);
         modeTag = new Button(this);
         modeAuthor = new Button(this);
         modeLink = new Button(this);
+        styleFlat(modeTitle, "标题", 13);
         styleFlat(modeTag, "Tag", 13);
         styleFlat(modeAuthor, "作者名", 13);
         styleFlat(modeLink, "作者链接", 13);
+        LinearLayout.LayoutParams m0 = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        m0.rightMargin = dp(6);
         LinearLayout.LayoutParams m1 = new LinearLayout.LayoutParams(0, dp(34), 1f);
         m1.rightMargin = dp(6);
         LinearLayout.LayoutParams m2 = new LinearLayout.LayoutParams(0, dp(34), 1f);
         m2.rightMargin = dp(6);
+        modeRow.addView(modeTitle, m0);
         modeRow.addView(modeTag, m1);
         modeRow.addView(modeAuthor, m2);
         modeRow.addView(modeLink, new LinearLayout.LayoutParams(0, dp(34), 1f));
         v.addView(modeRow);
 
+        modeTitle.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) { searchMode = "title"; applyModeStyle(); }
+        });
         modeTag.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) { searchMode = "tag"; applyModeStyle(); }
         });
@@ -1367,73 +1496,8 @@ public class MainActivity extends Activity {
         pager.setVisibility(View.GONE);
         v.addView(pager);
 
-        selectBar = new LinearLayout(this);
-        selectBar.setOrientation(LinearLayout.HORIZONTAL);
-        selectBar.setVisibility(View.GONE);
-        selectBar.setPadding(0, dp(6), 0, 0);
-
-        selectCount = new TextView(this);
-        selectCount.setTextSize(12);
-        selectCount.setTextColor(Color.parseColor("#3B3733"));
-        selectCount.setGravity(Gravity.CENTER_VERTICAL);
-        selectBar.addView(selectCount, new LinearLayout.LayoutParams(0, dp(38), 1f));
-
-        Button selAll = new Button(this);
-        styleFlat(selAll, "全选", 13);
-        selAll.setTextColor(Color.parseColor("#1F1D1B"));
-        selAll.setBackground(flatBg());
-        selectBar.addView(selAll, new LinearLayout.LayoutParams(dp(56), dp(38)));
-
-        Button selDl = new Button(this);
-        styleFlat(selDl, "下载", 13);
-        selDl.setTextColor(Color.parseColor("#FFFFFF"));
-        android.graphics.drawable.GradientDrawable dlbg = flatBg();
-        dlbg.setColor(Color.parseColor("#8A7F72"));
-        selDl.setBackground(dlbg);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(56), dp(38));
-        slp.leftMargin = dp(6);
-        selectBar.addView(selDl, slp);
-
-        Button selCancel = new Button(this);
-        styleFlat(selCancel, "取消", 13);
-        selCancel.setTextColor(Color.parseColor("#1F1D1B"));
-        selCancel.setBackground(flatBg());
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(56), dp(38));
-        clp.leftMargin = dp(6);
-        selectBar.addView(selCancel, clp);
+        selectBar = buildSelectBar(results, "search");
         v.addView(selectBar);
-
-        selAll.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) {
-                for (int i = 0; i < results.size(); i++) selectedIds.add(results.get(i).id);
-                refreshSelection();
-            }
-        });
-        selDl.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) {
-                if (selectedIds.isEmpty()) { toast("先选几个"); return; }
-                int n = 0;
-                for (int i = 0; i < results.size(); i++) {
-                    String id = results.get(i).id;
-                    if (selectedIds.contains(id)) {
-                        synchronized (queue) { queue.add(id); }
-                        n++;
-                    }
-                }
-                selectedIds.clear();
-                selecting = false;
-                refreshSelection();
-                toast("已加入队列 " + n + " 个");
-                startWorker();
-            }
-        });
-        selCancel.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) {
-                selectedIds.clear();
-                selecting = false;
-                refreshSelection();
-            }
-        });
 
         prev.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) { showPage(pageIndex - 1); }
@@ -1445,6 +1509,7 @@ public class MainActivity extends Activity {
         searchList.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
             public boolean onItemLongClick(AdapterView<?> p, View v, int pos, long id) {
                 if (pos < 0 || pos >= results.size()) return false;
+                selScope = "search";
                 selecting = true;
                 selectedIds.add(results.get(pos).id);
                 refreshSelection();
@@ -1590,6 +1655,21 @@ public class MainActivity extends Activity {
         v.addView(rankList, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        rankMore = new Button(this);
+        styleFlat(rankMore, "显示更多", 13);
+        rankMore.setTextColor(Color.parseColor("#1F1D1B"));
+        rankMore.setBackground(flatBg());
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(40));
+        mlp.topMargin = dp(6);
+        v.addView(rankMore, mlp);
+        rankMore.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) { showMoreRanking(); }
+        });
+
+        rankSelectBar = buildSelectBar(rankResults, "rank");
+        v.addView(rankSelectBar);
+
         winToday.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) { rankWindow = "today"; applyRankChips(); }
         });
@@ -1612,6 +1692,14 @@ public class MainActivity extends Activity {
         rankList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             public void onItemClick(AdapterView<?> p, View vw, int pos, long id) {
                 if (pos < 0 || pos >= rankResults.size()) return;
+                if (selecting && "rank".equals(selScope)) {
+                    String vid = rankResults.get(pos).id;
+                    if (selectedIds.contains(vid)) selectedIds.remove(vid);
+                    else selectedIds.add(vid);
+                    if (selectedIds.isEmpty()) selecting = false;
+                    refreshSelection();
+                    return;
+                }
                 final VideoItem it = rankResults.get(pos);
                 String[] ops = new String[] { "下载到本地", "在线看", "填入主页输入框" };
                 new AlertDialog.Builder(MainActivity.this)
@@ -1631,6 +1719,17 @@ public class MainActivity extends Activity {
                             }
                         })
                         .show();
+            }
+        });
+
+        rankList.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            public boolean onItemLongClick(AdapterView<?> p, View vw, int pos, long id) {
+                if (pos < 0 || pos >= rankResults.size()) return false;
+                selScope = "rank";
+                selecting = true;
+                selectedIds.add(rankResults.get(pos).id);
+                refreshSelection();
+                return true;
             }
         });
 
@@ -1685,58 +1784,119 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private void fetchRankPages(int pages) throws Exception {
+        for (int i = 0; i < pages; i++) {
+            JSONObject d = new JSONObject(httpText(
+                    "https://api.iwara.tv/videos?sort=trending&page=" + rankPagesFetched
+                            + "&limit=50", null));
+            JSONArray arr = d.optJSONArray("results");
+            if (arr == null || arr.length() == 0) break;
+            rankFetched.addAll(parseItems(arr));
+            rankPagesFetched++;
+            final int got = rankFetched.size();
+            ui.post(new Runnable() {
+                public void run() {
+                    if (rankStatus != null) rankStatus.setText("已抓 " + got + " 条…");
+                }
+            });
+            if (arr.length() < 50) break;
+        }
+    }
+
+    private void rebuildRank(final boolean first) {
+        long cutoff = cutoffMillis(rankWindow);
+        final List<VideoItem> filtered = new ArrayList<VideoItem>();
+        for (int i = 0; i < rankFetched.size(); i++) {
+            VideoItem it = rankFetched.get(i);
+            long tt = parseTime(it.date);
+            if (tt <= 0 || tt >= cutoff) filtered.add(it);
+        }
+        final boolean byLikes = "likes".equals(rankMetric);
+        java.util.Collections.sort(filtered, new java.util.Comparator<VideoItem>() {
+            public int compare(VideoItem a, VideoItem b) {
+                long x = byLikes ? a.likes : a.views;
+                long y = byLikes ? b.likes : b.views;
+                return x == y ? 0 : (x < y ? 1 : -1);
+            }
+        });
+        synchronized (rankAll) {
+            rankAll.clear();
+            rankAll.addAll(filtered);
+        }
+        final int target = first ? 50 : rankResults.size() + 50;
+        ui.post(new Runnable() {
+            public void run() {
+                rankResults.clear();
+                int take = Math.min(target, rankAll.size());
+                if (take > 0) rankResults.addAll(rankAll.subList(0, take));
+                rankRunning = false;
+                updateRankStatus();
+                loadThumbsFor(rankResults);
+            }
+        });
+    }
+
+    private void updateRankStatus() {
+        if (rankStatus == null) return;
+        boolean byLikes = "likes".equals(rankMetric);
+        rankStatus.setText(windowLabel(rankWindow) + " · "
+                + (byLikes ? "按点赞" : "按播放") + " · 显示 " + rankResults.size()
+                + " / " + rankAll.size() + "（已抓 " + rankFetched.size() + " 条）");
+        if (rankMore != null) {
+            boolean more = rankResults.size() < rankAll.size() || rankPagesFetched < 20;
+            rankMore.setVisibility(more ? View.VISIBLE : View.GONE);
+        }
+    }
+
     private void runRanking() {
-        rankStatus.setText("year".equals(rankWindow) ? "抓取中（最多 1000 条）…" : "抓取中（约 200 条）…");
+        if (rankRunning) return;
+        rankRunning = true;
+        final int initial = "year".equals(rankWindow) ? 20 : 4;
+        rankStatus.setText("抓取中（" + (initial * 50) + " 条以内）…");
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    List<VideoItem> all = new ArrayList<VideoItem>();
-                    final int maxPages = "year".equals(rankWindow) ? 20 : 4;
-                    for (int pg = 0; pg < maxPages; pg++) {
-                        JSONObject d = new JSONObject(httpText(
-                                "https://api.iwara.tv/videos?sort=trending&page=" + pg + "&limit=50", null));
-                        JSONArray arr = d.optJSONArray("results");
-                        if (arr == null || arr.length() == 0) break;
-                        all.addAll(parseItems(arr));
-                        final int got = all.size();
-                        ui.post(new Runnable() {
-                            public void run() {
-                                rankStatus.setText("已抓 " + got + " 条…");
-                            }
-                        });
-                        if (arr.length() < 50) break;
+                    synchronized (rankFetched) {
+                        rankFetched.clear();
+                        rankPagesFetched = 0;
                     }
-                    long cutoff = cutoffMillis(rankWindow);
-                    final List<VideoItem> filtered = new ArrayList<VideoItem>();
-                    for (int i = 0; i < all.size(); i++) {
-                        VideoItem it = all.get(i);
-                        long tt = parseTime(it.date);
-                        if (tt <= 0 || tt >= cutoff) filtered.add(it);
-                    }
-                    final boolean byLikes = "likes".equals(rankMetric);
-                    java.util.Collections.sort(filtered, new java.util.Comparator<VideoItem>() {
-                        public int compare(VideoItem a, VideoItem b) {
-                            long x = byLikes ? a.likes : a.views;
-                            long y = byLikes ? b.likes : b.views;
-                            if (x == y) return 0;
-                            return x < y ? 1 : -1;
-                        }
-                    });
-                    final int keep = Math.min(50, filtered.size());
-                    ui.post(new Runnable() {
-                        public void run() {
-                            rankResults.clear();
-                            if (keep > 0) rankResults.addAll(filtered.subList(0, keep));
-                            rankAdapter.notifyDataSetChanged();
-                            rankStatus.setText(windowLabel(rankWindow) + " · "
-                                    + (byLikes ? "按点赞" : "按播放") + " · 共 " + keep
-                                    + " 条（近 200 条中符合 " + filtered.size() + "）");
-                        }
-                    });
-                    loadThumbsFor(rankResults);
+                    fetchRankPages(initial);
+                    rebuildRank(true);
                 } catch (final Throwable e) {
                     ui.post(new Runnable() {
                         public void run() {
+                            rankRunning = false;
+                            rankStatus.setText("失败：" + String.valueOf(e.getMessage()));
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void showMoreRanking() {
+        if (rankRunning) return;
+        if (rankResults.size() < rankAll.size()) {
+            int from = rankResults.size();
+            int to = Math.min(from + 50, rankAll.size());
+            rankResults.addAll(rankAll.subList(from, to));
+            rankAdapter.notifyDataSetChanged();
+            updateRankStatus();
+            loadThumbsFor(rankResults);
+            return;
+        }
+        if (rankPagesFetched >= 20) { toast("已经到底了"); return; }
+        rankRunning = true;
+        rankStatus.setText("继续抓取…");
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    fetchRankPages(4);
+                    rebuildRank(false);
+                } catch (final Throwable e) {
+                    ui.post(new Runnable() {
+                        public void run() {
+                            rankRunning = false;
                             rankStatus.setText("失败：" + String.valueOf(e.getMessage()));
                         }
                     });
@@ -1758,6 +1918,14 @@ public class MainActivity extends Activity {
             public void run() {
                 try {
                     String enc = URLEncoder.encode(q, "UTF-8").replace("+", "%20");
+
+                    if ("title".equals(searchMode)) {
+                        fetchPath = "search";
+                        knownTotal = -1;
+                        loadVideos("query=" + enc + "&type=videos&sort=relevance",
+                                "标题「" + q + "」", false);
+                        return;
+                    }
 
                     if ("link".equals(searchMode)) {
                         String name = profileNameOf(q);
@@ -1814,6 +1982,8 @@ public class MainActivity extends Activity {
     }
 
     private void loadProfile(String name) {
+        fetchPath = "videos";
+        knownTotal = -1;
         try {
             String pn = URLEncoder.encode(name, "UTF-8").replace("+", "%20");
             JSONObject p = new JSONObject(httpText("https://api.iwara.tv/profile/" + pn, null));
@@ -1922,14 +2092,17 @@ public class MainActivity extends Activity {
             public void run() {
                 try {
                     JSONObject d = new JSONObject(httpText(
-                            "https://api.iwara.tv/videos?" + lastFilter
+                            "https://api.iwara.tv/" + fetchPath + "?" + lastFilter
                                     + "&page=" + fetchPage + "&limit=50", null));
+                    int cnt = d.optInt("count", -1);
+                    if (cnt >= 0) knownTotal = cnt;
                     JSONArray arr = d.optJSONArray("results");
                     List<VideoItem> part = arr == null ? new ArrayList<VideoItem>()
                             : parseItems(arr);
                     int got = part.size();
                     synchronized (allResults) { allResults.addAll(part); }
-                    hasMore = got >= 50;
+                    hasMore = got >= 50
+                            && (knownTotal < 0 || (fetchPage + 1) * 50 < knownTotal);
                     fetchPage++;
                     ui.post(new Runnable() {
                         public void run() {
@@ -1953,6 +2126,9 @@ public class MainActivity extends Activity {
     }
 
     private int pageCount() {
+        if (knownTotal > 0) {
+            return Math.max(1, (knownTotal + PAGE_SIZE - 1) / PAGE_SIZE);
+        }
         int n = allResults.size();
         int pages = Math.max(1, (n + PAGE_SIZE - 1) / PAGE_SIZE);
         if (hasMore) pages++;
@@ -1988,8 +2164,8 @@ public class MainActivity extends Activity {
 
     private void applyModeStyle() {
         if (modeTag == null) return;
-        Button[] all = new Button[] { modeTag, modeAuthor, modeLink };
-        String[] keys = new String[] { "tag", "author", "link" };
+        Button[] all = new Button[] { modeTitle, modeTag, modeAuthor, modeLink };
+        String[] keys = new String[] { "title", "tag", "author", "link" };
         for (int i = 0; i < all.length; i++) {
             boolean on = keys[i].equals(searchMode);
             android.graphics.drawable.GradientDrawable bg = flatBg();
@@ -1999,10 +2175,89 @@ public class MainActivity extends Activity {
         }
     }
 
+    private LinearLayout buildSelectBar(final List<VideoItem> data, final String scope) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setVisibility(View.GONE);
+        bar.setPadding(0, dp(6), 0, 0);
+
+        final TextView count = new TextView(this);
+        count.setTextSize(12);
+        count.setTextColor(Color.parseColor("#3B3733"));
+        count.setGravity(Gravity.CENTER_VERTICAL);
+        bar.addView(count, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+        Button all = new Button(this);
+        styleFlat(all, "全选", 13);
+        all.setTextColor(Color.parseColor("#1F1D1B"));
+        all.setBackground(flatBg());
+        bar.addView(all, new LinearLayout.LayoutParams(dp(56), dp(38)));
+
+        Button dl = new Button(this);
+        styleFlat(dl, "下载", 13);
+        dl.setTextColor(Color.parseColor("#FFFFFF"));
+        android.graphics.drawable.GradientDrawable dlbg = flatBg();
+        dlbg.setColor(Color.parseColor("#8A7F72"));
+        dl.setBackground(dlbg);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(56), dp(38));
+        slp.leftMargin = dp(6);
+        bar.addView(dl, slp);
+
+        Button cancel = new Button(this);
+        styleFlat(cancel, "取消", 13);
+        cancel.setTextColor(Color.parseColor("#1F1D1B"));
+        cancel.setBackground(flatBg());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(56), dp(38));
+        clp.leftMargin = dp(6);
+        bar.addView(cancel, clp);
+
+        if ("search".equals(scope)) { selectCount = count; selectBar = bar; }
+        else { rankSelectCount = count; rankSelectBar = bar; }
+
+        all.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                for (int i = 0; i < data.size(); i++) selectedIds.add(data.get(i).id);
+                refreshSelection();
+            }
+        });
+        dl.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                if (selectedIds.isEmpty()) { toast("先选几个"); return; }
+                int n = 0;
+                for (int i = 0; i < data.size(); i++) {
+                    String id = data.get(i).id;
+                    if (selectedIds.contains(id)) {
+                        synchronized (queue) { queue.add(id); }
+                        n++;
+                    }
+                }
+                selectedIds.clear();
+                selecting = false;
+                refreshSelection();
+                toast("已加入队列 " + n + " 个");
+                startWorker();
+            }
+        });
+        cancel.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                selectedIds.clear();
+                selecting = false;
+                refreshSelection();
+            }
+        });
+        return bar;
+    }
+
     private void refreshSelection() {
-        if (selectCount != null) selectCount.setText("已选 " + selectedIds.size() + " 个");
-        if (selectBar != null) selectBar.setVisibility(selecting ? View.VISIBLE : View.GONE);
+        String t = "已选 " + selectedIds.size() + " 个";
+        if (selectCount != null) selectCount.setText(t);
+        if (rankSelectCount != null) rankSelectCount.setText(t);
+        if (selectBar != null) selectBar.setVisibility(
+                selecting && "search".equals(selScope) ? View.VISIBLE : View.GONE);
+        if (rankSelectBar != null) rankSelectBar.setVisibility(
+                selecting && "rank".equals(selScope) ? View.VISIBLE : View.GONE);
         if (searchAdapter != null) searchAdapter.notifyDataSetChanged();
+        if (rankAdapter != null) rankAdapter.notifyDataSetChanged();
     }
 
     private void updatePager(int idx, int pages) {
@@ -2153,7 +2408,9 @@ public class MainActivity extends Activity {
             t2.setText((it.uploader == null ? "" : it.uploader) + "  ·  " + d);
             Bitmap bm = searchThumbs.get(it.id);
             if (bm != null) img.setImageBitmap(bm); else img.setImageDrawable(null);
-            cb.setVisibility(selecting ? View.VISIBLE : View.GONE);
+            boolean showCb = selecting && (data == rankResults
+                    ? "rank".equals(selScope) : "search".equals(selScope));
+            cb.setVisibility(showCb ? View.VISIBLE : View.GONE);
             cb.setChecked(selectedIds.contains(it.id));
             return row;
         }
@@ -2656,38 +2913,43 @@ public class MainActivity extends Activity {
     // 启动时用 DoH 拿真实 IP，失败就用内置的两个兜底
     private void resolveCloudflareAsync() {
         new Thread(new Runnable() {
-            public void run() {
-                String[] providers = { "https://doh.pub/dns-query" };
-                String[] names = { "www.iwara.tv", "api.iwara.tv" };
-                List<String> found = new ArrayList<String>();
-                String via = "";
-                for (int p = 0; p < providers.length && found.isEmpty(); p++) {
-                    for (int n = 0; n < names.length; n++) {
-                        try {
-                            Map<String, String> hd = new HashMap<String, String>();
-                            hd.put("Accept", "application/dns-json");
-                            String body = httpText(providers[p] + "?name=" + names[n] + "&type=A", hd);
-                            Matcher m = Pattern.compile("\"data\":\"([0-9]{1,3}(?:\\.[0-9]{1,3}){3})\"").matcher(body);
-                            while (m.find()) {
-                                String ip = m.group(1);
-                                if (!found.contains(ip)) found.add(ip);
-                            }
-                            if (!found.isEmpty() && via.length() == 0) via = providers[p];
-                        } catch (Throwable e) { }
-                    }
-                }
-                if (!found.isEmpty()) {
-                    for (int i = 0; i < BUILTIN_IPS.length; i++) {
-                        if (!found.contains(BUILTIN_IPS[i])) found.add(BUILTIN_IPS[i]);
-                    }
-                    CF_IPS = found.toArray(new String[0]);
-                    try {
-                        java.net.URL u = new java.net.URL(via);
-                        dnsSource = u.getHost();
-                    } catch (Throwable e) { }
-                }
-            }
+            public void run() { resolveCloudflare(); }
         }).start();
+    }
+
+    private synchronized boolean resolveCloudflare() {
+        String[] providers = { "https://doh.pub/dns-query" };
+        String[] names = { "www.iwara.tv", "api.iwara.tv" };
+        List<String> found = new ArrayList<String>();
+        String via = "";
+        for (int p = 0; p < providers.length && found.isEmpty(); p++) {
+            for (int n = 0; n < names.length; n++) {
+                try {
+                    Map<String, String> hd = new HashMap<String, String>();
+                    hd.put("Accept", "application/dns-json");
+                    String body = httpText(providers[p] + "?name=" + names[n] + "&type=A", hd);
+                    Matcher m = Pattern.compile("\"data\":\"([0-9]{1,3}(?:\\.[0-9]{1,3}){3})\"").matcher(body);
+                    while (m.find()) {
+                        String ip = m.group(1);
+                        if (!found.contains(ip)) found.add(ip);
+                    }
+                    if (!found.isEmpty() && via.length() == 0) via = providers[p];
+                } catch (Throwable e) { }
+            }
+        }
+        if (!found.isEmpty()) {
+            for (int i = 0; i < BUILTIN_IPS.length; i++) {
+                if (!found.contains(BUILTIN_IPS[i])) found.add(BUILTIN_IPS[i]);
+            }
+            CF_IPS = found.toArray(new String[0]);
+            lastResolveAt = System.currentTimeMillis();
+            try {
+                java.net.URL u = new java.net.URL(via);
+                dnsSource = u.getHost();
+            } catch (Throwable e) { }
+            return true;
+        }
+        return false;
     }
 
     private Http open(String url, Map<String, String> extra) throws Exception {
@@ -2698,35 +2960,54 @@ public class MainActivity extends Activity {
             String path = u.getFile();
             if (path == null || path.length() == 0) path = "/";
             boolean iwara = host.endsWith("iwara.tv");
-            String[] ips = iwara ? CF_IPS
-                    : new String[] { java.net.InetAddress.getByName(host).getHostAddress() };
+            if (iwara && System.currentTimeMillis() - lastResolveAt > 300000) {
+                resolveCloudflare();
+            }
+            String[] ips;
+            if (iwara) {
+                ips = CF_IPS;
+                if (lastGoodIp != null && ips.length > 1 && !lastGoodIp.equals(ips[0])) {
+                    String[] re = new String[ips.length];
+                    re[0] = lastGoodIp;
+                    int w = 1;
+                    for (int i = 0; i < ips.length && w < re.length; i++) {
+                        if (!ips[i].equals(lastGoodIp)) re[w++] = ips[i];
+                    }
+                    ips = re;
+                }
+            } else {
+                ips = new String[] { java.net.InetAddress.getByName(host).getHostAddress() };
+            }
 
             Socket raw = null;
             SSLSocket ssl = null;
             Exception lastErr = null;
             int tried = 0;
-            long deadline = System.currentTimeMillis() + 45000;
-            for (int pi = 0; pi < PORTS.length && ssl == null; pi++) {
-                for (int k = 0; k < ips.length && ssl == null; k++) {
-                    if (System.currentTimeMillis() > deadline) break;
-                    Socket t = null;
-                    try {
-                        t = new Socket();
-                        t.connect(new InetSocketAddress(ips[k], PORTS[pi]), 8000);
-                        t.setSoTimeout(60000);
-                        SSLSocket st = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
-                                .createSocket(t, host, PORTS[pi], true);
-                        st.startHandshake();
-                        raw = t;
-                        ssl = st;
-                    } catch (Exception e) {
-                        lastErr = e;
-                        tried++;
-                        if (t != null) { try { t.close(); } catch (Exception ex) { } }
-                        if (e instanceof java.net.ConnectException) break; // 这个端口整体不通，换端口
+            for (int attempt = 0; attempt < 2 && ssl == null; attempt++) {
+                if (attempt == 1 && iwara) resolveCloudflare();
+                String[] use = iwara ? CF_IPS : ips;
+                long deadline = System.currentTimeMillis() + 45000;
+                for (int pi = 0; pi < PORTS.length && ssl == null; pi++) {
+                    for (int k = 0; k < use.length && ssl == null; k++) {
+                        if (System.currentTimeMillis() > deadline) break;
+                        Socket t = null;
+                        try {
+                            t = new Socket();
+                            t.connect(new InetSocketAddress(use[k], PORTS[pi]), 3000);
+                            t.setSoTimeout(60000);
+                            SSLSocket st = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
+                                    .createSocket(t, host, PORTS[pi], true);
+                            st.startHandshake();
+                            raw = t;
+                            ssl = st;
+                            lastGoodIp = use[k];
+                        } catch (Exception e) {
+                            lastErr = e;
+                            tried++;
+                            if (t != null) { try { t.close(); } catch (Exception ex) { } }
+                        }
                     }
                 }
-                if (System.currentTimeMillis() > deadline) break;
             }
             if (ssl == null) {
                 String msg = lastErr == null ? "连不上" : String.valueOf(lastErr.getMessage());
