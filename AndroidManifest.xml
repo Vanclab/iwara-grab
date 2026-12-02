@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.eni.iwara"
-    android:versionCode="28"
-    android:versionName="4.0">
+    android:versionCode="70"
+    android:versionName="5.7">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
@@ -25,6 +26,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".DlService"
+            android:exported="false" />
+        <receiver
+            android:name=".DlReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.eni.iwara.PAUSE_ALL" />
+                <action android:name="com.eni.iwara.RESUME_ALL" />
+                <action android:name="com.eni.iwara.CANCEL_ALL" />
+            </intent-filter>
+        </receiver>
         <provider
             android:name=".FileProviderEx"
             android:authorities="com.eni.iwara.files"

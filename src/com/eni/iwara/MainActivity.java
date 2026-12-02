@@ -3,6 +3,7 @@ package com.eni.iwara;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Notification;
+import android.app.PendingIntent;
 import android.app.NotificationManager;
 import android.app.Dialog;
 import android.content.ClipData;
@@ -10,6 +11,8 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.res.Configuration;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -26,6 +29,12 @@ import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.TextureView;
+import android.view.Surface;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.graphics.SurfaceTexture;
+import android.media.AudioManager;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -35,6 +44,7 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
+import android.widget.SeekBar;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -54,6 +64,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.URLEncoder;
@@ -96,6 +107,17 @@ public class MainActivity extends Activity {
     private volatile String updateAssetUrl = null;
     private volatile long updateAssetSize = 0;
     private boolean checkedOnce = false;
+    private boolean dark = false;
+    private int cBg() { return dark ? 0xFF121212 : 0xFFF7F5F2; }
+    private int cCard() { return dark ? 0xFF1E1E1E : 0xFFFFFFFF; }
+    private int cText() { return dark ? 0xFFEDEDED : 0xFF1F1D1B; }
+    private int cText2() { return dark ? 0xFFCFCFCF : 0xFF3B3733; }
+    private int cMuted() { return dark ? 0xFF9E9E9E : 0xFF7A736C; }
+    private int cMuted2() { return dark ? 0xFF8F8F8F : 0xFF8A8279; }
+    private int cAccent() { return dark ? 0xFF7A6E62 : 0xFF8A7F72; }
+    private int cPh() { return dark ? 0xFF2A2A2A : 0xFFD8D2CB; }
+    private int cSortSel() { return dark ? 0xFF6E6257 : 0xFFBDB3A6; }
+
     private static final String REPO = "Vanclab/iwara-grab";
     private static final String REPO_URL = "https://github.com/Vanclab/iwara-grab";
     private View searchView;
@@ -113,10 +135,11 @@ public class MainActivity extends Activity {
     private String searchMode = "title";
     private volatile String fetchPath = "videos";
     private volatile int knownTotal = -1;
+    private volatile boolean rankExtended = false;
     private View rankingView;
-    private Button tabRank, winToday, winWeek, winYear, metLikes, metViews;
+    private Button winToday, winWeek, winYear, metLikes, metViews;
     private ListView rankList;
-    private TextView rankStatus;
+    private TextView rankStatus, rankEmpty;
     private SearchAdapter rankAdapter;
     private final List<VideoItem> rankResults = new ArrayList<VideoItem>();
     private String rankWindow = "today";
@@ -135,7 +158,7 @@ public class MainActivity extends Activity {
     private TextView loadingText;
     private static final int PAGE_SIZE = 10;
     private String lastQuery = "";
-    private Button tabSearch;
+    private TabView tabSearch;
     private static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     private static final String SALT = "mSvL05GfEmeEmsEYfGCnVpEjYgTJraJN";
     private static final String AUTHORITY = "com.eni.iwara.files";
@@ -154,6 +177,16 @@ public class MainActivity extends Activity {
     private String[] subs = new String[0];
     private RowAdapter adapter;
     private final LinkedList<String> queue = new LinkedList<String>();
+    private LinearLayout dlQueueBox;
+    private ScrollView queueScroll;
+    private float playSpeed = 1f;
+    private final java.util.LinkedHashMap<String, Job> jobs =
+            new java.util.LinkedHashMap<String, Job>();
+    static volatile MainActivity INSTANCE = null;
+    private boolean serviceRunning = false;
+    private Button sortRel, sortDate, sortViews, sortLikes;
+    private String searchSort = "relevance";
+    private Handler jobTicker = null;
     private final Object workerLock = new Object();
     private int activeWorkers = 0;
     private final Set<String> selectedIds = new HashSet<String>();
@@ -172,29 +205,68 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle b) {
+        prefs = getSharedPreferences("cfg", MODE_PRIVATE);
+        dark = prefs.getBoolean("dark", false);
+        setTheme(dark ? android.R.style.Theme_Material_NoActionBar
+                : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(b);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#F7F5F2"));
+        root.setBackgroundColor(cBg());
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setBackgroundColor(dark ? 0xFF1B1B1B : 0xFFFFFFFF);
+        header.setPadding(dp(16), 0, dp(12), 0);
+        header.setElevation(dp(2));
+
+        TextView appTitle = new TextView(this);
+        appTitle.setText("Iwara 扒片");
+        appTitle.setTextSize(22);
+        appTitle.setTextColor(cText());
+        appTitle.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(appTitle, new LinearLayout.LayoutParams(0, dp(56), 1f));
+
+        ImageButton themeBtn = new ImageButton(this);
+        int icId = getResources().getIdentifier(dark ? "ic_sun" : "ic_moon",
+                "drawable", getPackageName());
+        if (icId != 0) themeBtn.setImageResource(icId);
+        themeBtn.setColorFilter(cText());
+        themeBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        themeBtn.setPadding(dp(11), dp(11), dp(11), dp(11));
+        android.graphics.drawable.GradientDrawable tbg = new android.graphics.drawable.GradientDrawable();
+        tbg.setColor(0x00000000);
+        tbg.setCornerRadius(dp(20));
+        themeBtn.setBackground(tbg);
+        themeBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                dark = !dark;
+                prefs.edit().putBoolean("dark", dark).apply();
+                recreate();
+            }
+        });
+        header.addView(themeBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        root.addView(header);
 
         FrameLayout content = new FrameLayout(this);
 
         homeView = new LinearLayout(this);
         homeView.setOrientation(LinearLayout.VERTICAL);
         homeView.setPadding(dp(16), dp(20), dp(16), dp(8));
-        homeView.setBackgroundColor(Color.parseColor("#F7F5F2"));
+        homeView.setBackgroundColor(cBg());
 
         TextView title = new TextView(this);
         title.setText("Iwara 扒片");
         title.setTextSize(22);
-        title.setTextColor(Color.parseColor("#1F1D1B"));
+        title.setTextColor(cText());
         homeView.addView(title);
 
         TextView sub = new TextView(this);
         sub.setText("粘贴链接直接下，下面能看到已扒的片");
         sub.setTextSize(12);
-        sub.setTextColor(Color.parseColor("#7A736C"));
+        sub.setTextColor(cMuted());
         sub.setPadding(0, dp(3), 0, dp(10));
         homeView.addView(sub);
 
@@ -204,7 +276,7 @@ public class MainActivity extends Activity {
         input.setMinLines(2);
         input.setGravity(Gravity.TOP | Gravity.START);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        input.setBackgroundColor(Color.WHITE);
+        input.setBackgroundColor(cCard());
         input.setPadding(dp(12), dp(8), dp(12), dp(8));
         homeView.addView(input);
 
@@ -214,7 +286,7 @@ public class MainActivity extends Activity {
 
         pasteBtn = new Button(this);
         styleFlat(pasteBtn, "粘贴", 14);
-        pasteBtn.setTextColor(Color.parseColor("#1F1D1B"));
+        pasteBtn.setTextColor(cText());
         pasteBtn.setBackground(flatBg());
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(40), 1f);
         lp1.rightMargin = dp(8);
@@ -239,10 +311,20 @@ public class MainActivity extends Activity {
 
         status = new TextView(this);
         status.setTextSize(12);
-        status.setTextColor(Color.parseColor("#3B3733"));
+        status.setTextColor(cText2());
         status.setPadding(0, dp(6), 0, dp(4));
         status.setText("待机");
         homeView.addView(status);
+
+        dlQueueBox = new LinearLayout(this);
+        dlQueueBox.setOrientation(LinearLayout.VERTICAL);
+        dlQueueBox.setVisibility(View.GONE);
+        queueScroll = new ScrollView(this);
+        queueScroll.addView(dlQueueBox, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        queueScroll.setVisibility(View.GONE);
+        homeView.addView(queueScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         LinearLayout listHead = new LinearLayout(this);
         listHead.setOrientation(LinearLayout.HORIZONTAL);
@@ -252,12 +334,12 @@ public class MainActivity extends Activity {
         TextView listTitle = new TextView(this);
         listTitle.setText("已下载");
         listTitle.setTextSize(14);
-        listTitle.setTextColor(Color.parseColor("#1F1D1B"));
+        listTitle.setTextColor(cText());
         listHead.addView(listTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         folderBtn = new Button(this);
         styleFlat(folderBtn, "打开文件夹", 13);
-        folderBtn.setTextColor(Color.parseColor("#1F1D1B"));
+        folderBtn.setTextColor(cText());
         folderBtn.setBackground(flatBg());
         listHead.addView(folderBtn, new LinearLayout.LayoutParams(dp(96), dp(34)));
         homeView.addView(listHead);
@@ -272,7 +354,7 @@ public class MainActivity extends Activity {
         emptyView = new TextView(this);
         emptyView.setText("还没有下载，上面贴个链接试试");
         emptyView.setTextSize(12);
-        emptyView.setTextColor(Color.parseColor("#9A938C"));
+        emptyView.setTextColor(cMuted2());
         emptyView.setGravity(Gravity.CENTER);
         emptyView.setPadding(0, dp(24), 0, 0);
         homeView.addView(emptyView);
@@ -301,7 +383,19 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(buildTabs());
         setContentView(root);
+
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
+        INSTANCE = this;
+        searchMode = prefs.getString("smode", "title");
+        searchSort = prefs.getString("ssort", "relevance");
+        loadQueue();
+        showTab(prefs.getInt("tab", 0));
+        try {
+            if (prefs.getInt("tab", 0) == 1) {
+                String q = prefs.getString("stext", "");
+                if (q != null && q.trim().length() > 0) doSearch(q, false);
+            }
+        } catch (Throwable e) { }
 
         pasteBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { pasteFromClipboard(); }
@@ -334,6 +428,10 @@ public class MainActivity extends Activity {
         });
 
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
+        INSTANCE = this;
+        searchMode = prefs.getString("smode", "title");
+        searchSort = prefs.getString("ssort", "relevance");
+        loadQueue();
         dlQ = prefs.getString("dlQ", "Source");
         stQ = prefs.getString("stQ", "540");
         setLabels();
@@ -526,7 +624,7 @@ public class MainActivity extends Activity {
                 img = new ImageView(MainActivity.this);
                 img.setLayoutParams(new LinearLayout.LayoutParams(dp(66), dp(38)));
                 img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                img.setBackgroundColor(Color.parseColor("#D8D2CB"));
+                img.setBackgroundColor(cPh());
                 row.addView(img);
 
                 LinearLayout col = new LinearLayout(MainActivity.this);
@@ -535,14 +633,14 @@ public class MainActivity extends Activity {
 
                 t1 = new TextView(MainActivity.this);
                 t1.setTextSize(13);
-                t1.setTextColor(Color.parseColor("#1F1D1B"));
+                t1.setTextColor(cText());
                 t1.setMaxLines(1);
                 t1.setEllipsize(TextUtils.TruncateAt.END);
                 col.addView(t1);
 
                 t2 = new TextView(MainActivity.this);
                 t2.setTextSize(11);
-                t2.setTextColor(Color.parseColor("#7A736C"));
+                t2.setTextColor(cMuted());
                 t2.setMaxLines(1);
                 col.addView(t2);
 
@@ -586,7 +684,7 @@ public class MainActivity extends Activity {
         }
         try {
             File dir = new File(Environment.getExternalStoragePublicDirectory(
-                    Environment.DIRECTORY_DOWNLOADS), "DSH-Go");
+                    Environment.DIRECTORY_DOWNLOADS), "Idownload");
             if (dir.exists() || dir.mkdirs()) {
                 File probe = new File(dir, ".write-test");
                 FileOutputStream pf = new FileOutputStream(probe);
@@ -596,7 +694,7 @@ public class MainActivity extends Activity {
                 return dir;
             }
         } catch (Throwable e) { }
-        File app = new File(getExternalFilesDir(null), "DSH-Go");
+        File app = new File(getExternalFilesDir(null), "Idownload");
         app.mkdirs();
         return app;
     }
@@ -606,13 +704,18 @@ public class MainActivity extends Activity {
     }
 
     private void play(File f) {
+        // 应用内播放，不走外部播放器
+        showPlayer(contentUri(f).toString(), null);
+    }
+
+    private void applySpeed(MediaPlayer mp, float v) {
+        if (mp == null) return;
         try {
-            Intent i = new Intent(Intent.ACTION_VIEW);
-            i.setDataAndType(contentUri(f), mimeOf(f));
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
+            android.media.PlaybackParams pp = new android.media.PlaybackParams();
+            pp.setSpeed(v);
+            mp.setPlaybackParams(pp);
         } catch (Throwable e) {
-            toast("没有能播这个的播放器");
+            toast("这个视频不支持调速");
         }
     }
 
@@ -650,14 +753,23 @@ public class MainActivity extends Activity {
     }
 
     private void rowMenu(final File f) {
-        final String[] items = new String[] { "播放", "打开所在文件夹", "复制路径", "删除文件" };
+        final String[] items = new String[] { "播放", "分享", "打开所在文件夹", "复制路径", "删除文件" };
         new AlertDialog.Builder(this)
                 .setTitle(f.getName())
                 .setItems(items, new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int which) {
                         if (which == 0) play(f);
-                        else if (which == 1) openFolder(outDir());
-                        else if (which == 2) {
+                        else if (which == 1) {
+                            try {
+                                Intent send = new Intent(Intent.ACTION_SEND);
+                                send.setType("video/*");
+                                send.putExtra(Intent.EXTRA_STREAM, contentUri(f));
+                                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                startActivity(Intent.createChooser(send, "分享"));
+                            } catch (Throwable e) { toast("没有能分享的应用"); }
+                        }
+                        else if (which == 2) openFolder(outDir());
+                        else if (which == 3) {
                             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                             cm.setPrimaryClip(ClipData.newPlainText("path", f.getAbsolutePath()));
                             toast("路径已复制");
@@ -683,9 +795,8 @@ public class MainActivity extends Activity {
             return;
         }
         askedStorage = true;
-        synchronized (queue) { queue.addAll(ids); }
+        for (int i = 0; i < ids.size(); i++) enqueue(ids.get(i), null);
         toast(ids.size() > 1 ? ("加入队列 " + ids.size() + " 个") : "开始扒");
-        startWorker();
     }
 
     private List<String> parseIds(String text) {
@@ -707,6 +818,361 @@ public class MainActivity extends Activity {
         return n;
     }
 
+    static class Job {
+        String id;
+        String title = "";
+        volatile long done, total;
+        volatile long speed;
+        volatile long lastMs, lastBytes;
+        volatile boolean started, paused, finished, abort, failed;
+        final Object pauseLock = new Object();
+    }
+
+    private Job jobOf(String id) {
+        synchronized (jobs) {
+            Job j = jobs.get(id);
+            if (j == null) { j = new Job(); j.id = id; jobs.put(id, j); }
+            return j;
+        }
+    }
+
+    private void saveQueue() {
+        try {
+            StringBuilder sb = new StringBuilder();
+            synchronized (jobs) {
+                for (Job j : jobs.values()) {
+                    if (j.finished) continue;
+                    sb.append(j.id).append('\t')
+                      .append(j.title == null ? "" : j.title.replace('\t', ' ').replace('\n', ' '))
+                      .append('\n');
+                }
+            }
+            prefs.edit().putString("queue", sb.toString()).apply();
+        } catch (Throwable e) { }
+    }
+
+    private void loadQueue() {
+        try {
+            String s = prefs.getString("queue", "");
+            if (s == null || s.length() == 0) return;
+            String[] lines = s.split("\n");
+            for (int i = 0; i < lines.length; i++) {
+                String ln = lines[i];
+                if (ln.length() == 0) continue;
+                int t = ln.indexOf('\t');
+                String id = t > 0 ? ln.substring(0, t) : ln;
+                String title = t > 0 ? ln.substring(t + 1) : "";
+                if (id.length() == 0) continue;
+                synchronized (queue) { if (!queue.contains(id)) queue.add(id); }
+                Job j = jobOf(id);
+                j.title = title;
+            }
+            refreshJobs();
+            startWorker();
+        } catch (Throwable e) { }
+    }
+
+    private void updateServiceState(boolean any) {
+        try {
+            if (any && !serviceRunning) {
+                serviceRunning = true;
+                startService(new Intent(this, DlService.class));
+            } else if (!any && serviceRunning) {
+                serviceRunning = false;
+                stopService(new Intent(this, DlService.class));
+            }
+        } catch (Throwable e) { }
+    }
+
+    void pauseAll() {
+        synchronized (jobs) {
+            for (Job j : jobs.values()) {
+                if (j.started && !j.paused) { j.paused = true; j.abort = true; }
+            }
+        }
+        refreshJobs();
+    }
+
+    void resumeAll() {
+        List<String> ids = new ArrayList<String>();
+        synchronized (jobs) {
+            for (Job j : jobs.values()) {
+                if (j.paused) { j.paused = false; j.abort = false; ids.add(j.id); }
+            }
+        }
+        synchronized (queue) {
+            for (int i = ids.size() - 1; i >= 0; i--) {
+                if (!queue.contains(ids.get(i))) queue.addFirst(ids.get(i));
+            }
+        }
+        refreshJobs();
+        startWorker();
+    }
+
+    void cancelAll() {
+        synchronized (queue) { queue.clear(); }
+        List<Job> snap;
+        synchronized (jobs) {
+            snap = new ArrayList<Job>(jobs.values());
+            jobs.clear();
+        }
+        for (int i = 0; i < snap.size(); i++) {
+            if (snap.get(i).started) snap.get(i).abort = true;
+        }
+        saveQueue();
+        refreshJobs();
+    }
+
+    // 插队：立刻开下；并发位满就挤掉进度最小的那个
+    private void moveToFront(Job j) {
+        synchronized (queue) {
+            queue.remove(j.id);
+            queue.addFirst(j.id);
+        }
+        boolean free;
+        synchronized (workerLock) { free = activeWorkers < maxParallel(); }
+        if (free) {
+            toast("插队：马上开始");
+            refreshJobs();
+            startWorker();
+            return;
+        }
+        Job victim = null;
+        int worst = Integer.MAX_VALUE;
+        synchronized (jobs) {
+            for (Job o : jobs.values()) {
+                if (o == j || !o.started || o.paused || o.failed) continue;
+                int p = o.total > 0 ? (int) (o.done * 100 / o.total) : 0;
+                if (p < worst) { worst = p; victim = o; }
+            }
+        }
+        if (victim == null) {
+            toast("已排到队首");
+            refreshJobs();
+            startWorker();
+            return;
+        }
+        victim.paused = true;
+        victim.abort = true;
+        toast("已让出并发位（暂停进度最小的任务），插队开始");
+        refreshJobs();
+        startWorker();
+    }
+
+    private void cancelJob(Job j) {
+        synchronized (queue) { queue.remove(j.id); }
+        synchronized (jobs) { jobs.remove(j.id); }
+        j.abort = true;
+        j.finished = true;
+        // 已经下载了一部分的话，把 .part 也删掉，避免留垃圾
+        if (j.title != null && j.title.length() > 0) {
+            try {
+                File dest = new File(outDir(), safe(j.title) + ".mp4");
+                new File(dest.getAbsolutePath() + ".part").delete();
+            } catch (Throwable e) { }
+        }
+        refreshJobs();
+        saveQueue();
+    }
+
+    private void enqueue(String id, String title) {
+        synchronized (queue) { if (!queue.contains(id)) queue.add(id); }
+        Job j = jobOf(id);
+        if (title != null && title.length() > 0) j.title = title;
+        refreshJobs();
+        saveQueue();
+        startWorker();
+    }
+
+    private void refreshJobs() {
+        ui.post(new Runnable() {
+            public void run() {
+                rebuildJobRows();
+                if (jobTicker == null) {
+                    jobTicker = new Handler();
+                    jobTicker.postDelayed(jobTick, 800);
+                }
+                boolean busy = false;
+                synchronized (jobs) {
+                    for (Job j : jobs.values()) {
+                        if (!j.failed && !j.paused) { busy = true; break; }
+                    }
+                }
+                updateServiceState(busy);
+            }
+        });
+    }
+
+    private final Runnable jobTick = new Runnable() {
+        public void run() {
+            rebuildJobRows();
+            boolean any;
+            synchronized (jobs) { any = !jobs.isEmpty(); }
+            if (any && jobTicker != null) jobTicker.postDelayed(this, 800);
+        }
+    };
+
+    private void rebuildJobRows() {
+        if (dlQueueBox == null) return;
+        List<Job> snap = new ArrayList<Job>();
+        synchronized (jobs) { snap.addAll(jobs.values()); }
+        dlQueueBox.removeAllViews();
+        if (snap.isEmpty()) {
+            dlQueueBox.setVisibility(View.GONE);
+            if (queueScroll != null) queueScroll.setVisibility(View.GONE);
+            if (jobTicker != null) { jobTicker.removeCallbacks(jobTick); jobTicker = null; }
+            return;
+        }
+        dlQueueBox.setVisibility(View.VISIBLE);
+        if (queueScroll != null) queueScroll.setVisibility(View.VISIBLE);
+
+        int running = 0, waiting = 0, pausedN = 0, failedN = 0;
+        for (int i = 0; i < snap.size(); i++) {
+            Job j = snap.get(i);
+            if (j.failed) failedN++;
+            else if (j.paused) pausedN++;
+            else if (!j.started) waiting++;
+            else running++;
+        }
+        TextView head = new TextView(this);
+        int bestPct = -1;
+        for (int i = 0; i < snap.size(); i++) {
+            Job j = snap.get(i);
+            if (j.started && !j.paused && j.total > 0) {
+                int p = (int) (j.done * 100 / j.total);
+                if (p > bestPct) bestPct = p;
+            }
+        }
+        if (bestPct >= 0) setBar(bestPct);
+
+        head.setText("下载队列 · " + running + " 个进行中 / " + waiting + " 个排队"
+                + (pausedN > 0 ? " / " + pausedN + " 个已暂停" : "")
+                + (failedN > 0 ? " / " + failedN + " 个失败" : ""));
+        head.setTextSize(12);
+        head.setTextColor(cMuted());
+        head.setPadding(0, dp(8), 0, dp(2));
+        dlQueueBox.addView(head);
+
+        for (int i = 0; i < snap.size(); i++) {
+            final Job j = snap.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(3), 0, dp(3));
+
+            TextView nameTv = new TextView(this);
+            nameTv.setTextSize(12);
+            nameTv.setTextColor(cText2());
+            nameTv.setMaxLines(1);
+            nameTv.setEllipsize(TextUtils.TruncateAt.END);
+            nameTv.setText(j.title == null || j.title.length() == 0 ? j.id : j.title);
+            row.addView(nameTv, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView stTv = new TextView(this);
+            stTv.setTextSize(11);
+            stTv.setTextColor(cMuted());
+            String st;
+            if (j.failed) {
+                st = "下载失败";
+            } else if (j.paused) {
+                st = "已暂停";
+            } else if (!j.started) {
+                st = "排队中";
+            } else {
+                long speed = j.speed;
+                String sp;
+                if (speed >= 1048576) sp = String.format("%.1f MB/s", speed / 1048576.0);
+                else if (speed >= 1024) sp = (speed / 1024) + " KB/s";
+                else sp = speed + " B/s";
+                int pct = j.total > 0 ? (int) (j.done * 100 / j.total) : 0;
+                st = sp + " · " + pct + "%";
+            }
+            stTv.setText(st);
+            stTv.setPadding(dp(6), 0, dp(6), 0);
+            row.addView(stTv);
+
+            Button act = new Button(this);
+            boolean queued = !j.started && !j.paused && !j.failed;
+            String bt = j.failed ? "重试" : (j.paused ? "继续" : (queued ? "插队" : "暂停"));
+            styleFlat(act, bt, 11);
+            act.setTextColor(cText());
+            act.setBackground(flatBg());
+            row.addView(act, new LinearLayout.LayoutParams(dp(52), dp(30)));
+
+            Button cx = new Button(this);
+            styleFlat(cx, "取消", 11);
+            cx.setTextColor(dark ? 0xFFC9A48F : 0xFF7A5C4A);
+            cx.setBackground(flatBg());
+            LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(dp(48), dp(30));
+            xlp.leftMargin = dp(4);
+            row.addView(cx, xlp);
+            cx.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View vw) { cancelJob(j); }
+            });
+            act.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) {
+                    if (j.failed) {
+                        j.failed = false;
+                        j.abort = false;
+                        synchronized (queue) { if (!queue.contains(j.id)) queue.addFirst(j.id); }
+                        refreshJobs();
+                        startWorker();
+                        return;
+                    }
+                    if (!j.started && !j.paused) {
+                        moveToFront(j);
+                        return;
+                    }
+                    if (j.paused) {
+                        j.paused = false;
+                        j.abort = false;
+                        synchronized (queue) { if (!queue.contains(j.id)) queue.addFirst(j.id); }
+                        refreshJobs();
+                        startWorker();
+                    } else {
+                        j.paused = true;
+                        j.abort = true;
+                        refreshJobs();
+                    }
+                }
+            });
+            dlQueueBox.addView(row);
+        }
+
+        // 超过 4 行就在这块区域内部滚动，别把下面的已下载顶走
+        if (queueScroll != null) {
+            final int rows = Math.min(snap.size(), 4);
+            int h = dp(22) + rows * dp(36);
+            queueScroll.getLayoutParams().height = h;
+            queueScroll.requestLayout();
+            final View sv = queueScroll;
+            sv.post(new Runnable() {
+                public void run() { sv.requestLayout(); }
+            });
+        }
+    }
+
+    private void finishJob(String id) {
+        synchronized (jobs) { jobs.remove(id); }
+        refreshJobs();
+        saveQueue();
+    }
+
+    private void failJob(String id) {
+        Job j;
+        synchronized (jobs) {
+            j = jobs.get(id);
+            if (j == null) return;
+        }
+        j.started = false;
+        j.paused = false;
+        j.failed = true;
+        j.speed = 0;
+        refreshJobs();
+        saveQueue();
+    }
+
     private void startWorker() {
         synchronized (workerLock) {
             while (activeWorkers < maxParallel()) {
@@ -717,11 +1183,45 @@ public class MainActivity extends Activity {
                 new Thread(new Runnable() {
                     public void run() {
                         try {
-                            grab(id);
+                            int attempt = 0;
+                            while (true) {
+                                try {
+                                    grab(id);
+                                    break;
+                                } catch (Throwable e) {
+                                    String m0 = String.valueOf(e.getMessage());
+                                    if ("PAUSED".equals(m0)) {
+                                        Job pj;
+                                        synchronized (jobs) { pj = jobs.get(id); }
+                                        if (pj == null) break;
+                                        pj.started = false;
+                                        pj.paused = true;
+                                        pj.abort = false;
+                                        pj.speed = 0;
+                                        setStatus("已暂停：" + id + "（接着下会从断点续传）");
+                                        refreshJobs();
+                                        break;
+                                    }
+                                    attempt++;
+                                    boolean retriable = m0 != null && (m0.contains("只拿到")
+                                            || m0.contains("reset") || m0.contains("Reset")
+                                            || m0.contains("timeout") || m0.contains("timed out")
+                                            || m0.contains("Socket") || m0.contains("connect")
+                                            || m0.contains("Connection") || m0.contains("EOF")
+                                            || m0.contains("Broken pipe"));
+                                    if (attempt >= 3 || !retriable) throw e;
+                                    Job rj = jobOf(id);
+                                    if (rj.paused) { rj.paused = false; }
+                                    rj.speed = 0;
+                                    setStatus("连接断了，自动重试 " + attempt + "/3：" + id);
+                                    try { Thread.sleep(1500L * attempt); } catch (Exception ie) { }
+                                }
+                            }
                         } catch (Throwable e) {
                             String m = String.valueOf(e.getMessage());
                             if (m.length() > 100) m = m.substring(0, 100);
-                            setStatus("失败(" + id + ")：" + m);
+                            setStatus("失败(" + id + ")：" + m + "（可在队列里点重试）");
+                            failJob(id);
                         } finally {
                             synchronized (workerLock) { activeWorkers--; }
                             startWorker();
@@ -734,6 +1234,80 @@ public class MainActivity extends Activity {
     }
 
     // ---------- 通知条 ----------
+
+    private static void ensureChannel(NotificationManager nm) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                Class<?> cls = Class.forName("android.app.NotificationChannel");
+                Object ch = cls.getConstructor(String.class, CharSequence.class, int.class)
+                        .newInstance(CHANNEL, "下载", 2);
+                nm.getClass().getMethod("createNotificationChannel", cls).invoke(nm, ch);
+            } catch (Throwable e) { }
+        }
+    }
+
+    static Notification buildDlNotification(Context ctx, String text, int pct, boolean actions) {
+        try {
+            NotificationManager nm =
+                    (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            ensureChannel(nm);
+            Notification.Builder b;
+            if (Build.VERSION.SDK_INT >= 26) {
+                b = (Notification.Builder) Notification.Builder.class
+                        .getConstructor(Context.class, String.class).newInstance(ctx, CHANNEL);
+            } else {
+                b = new Notification.Builder(ctx);
+            }
+            b.setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle("Iwara 扒片")
+                    .setContentText(text)
+                    .setOnlyAlertOnce(true)
+                    .setOngoing(true)
+                    .setProgress(100, Math.max(0, Math.min(100, pct)), false);
+            if (actions) {
+                PendingIntent p1 = PendingIntent.getBroadcast(ctx, 1,
+                        new Intent("com.eni.iwara.PAUSE_ALL"), PendingIntent.FLAG_UPDATE_CURRENT);
+                PendingIntent p2 = PendingIntent.getBroadcast(ctx, 2,
+                        new Intent("com.eni.iwara.CANCEL_ALL"), PendingIntent.FLAG_UPDATE_CURRENT);
+                b.addAction(android.R.drawable.ic_media_pause, "暂停全部", p1);
+                b.addAction(android.R.drawable.ic_menu_close_clear_cancel, "取消全部", p2);
+            }
+            return b.build();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private void updateNotif() {
+        try {
+            List<Job> snap = new ArrayList<Job>();
+            synchronized (jobs) { snap.addAll(jobs.values()); }
+            if (snap.isEmpty()) {
+                if (nm != null) nm.cancel(1);
+                return;
+            }
+            int running = 0, best = 0;
+            String fastest = null;
+            for (int i = 0; i < snap.size(); i++) {
+                Job j = snap.get(i);
+                if (j.started && !j.paused) {
+                    running++;
+                    int p = j.total > 0 ? (int) (j.done * 100 / j.total) : 0;
+                    if (p >= best) { best = p; fastest = j.title; }
+                }
+            }
+            String text;
+            if (running == 0) {
+                text = "全部暂停中";
+            } else {
+                text = running + " 个下载中 · " + best + "%";
+                if (fastest != null && fastest.length() > 0) text += " · " + fastest;
+            }
+            initNotif();
+            Notification n = buildDlNotification(this, text, best, true);
+            if (n != null) nm.notify(1, n);
+        } catch (Throwable e) { }
+    }
 
     private void initNotif() {
         if (nm != null) return;
@@ -760,17 +1334,7 @@ public class MainActivity extends Activity {
     }
 
     private void notifyProgress(String name, int pct) {
-        try {
-            initNotif();
-            Notification.Builder b = newBuilder()
-                    .setSmallIcon(android.R.drawable.stat_sys_download)
-                    .setContentTitle("Iwara 扒片")
-                    .setContentText(name + "  " + pct + "%")
-                    .setOnlyAlertOnce(true)
-                    .setOngoing(true)
-                    .setProgress(100, Math.max(0, Math.min(100, pct)), false);
-            nm.notify(1, b.build());
-        } catch (Throwable e) { }
+        updateNotif();
     }
 
     private void notifyDone(String name) {
@@ -808,7 +1372,7 @@ public class MainActivity extends Activity {
         inner.addView(main, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
 
         View div = new View(this);
-        div.setBackgroundColor(Color.parseColor("#B4ADA5"));
+        div.setBackgroundColor(dark ? 0xFF3A3A3A : 0xFFB4ADA5);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(1), dp(24));
         dlp.gravity = Gravity.CENTER_VERTICAL;
         inner.addView(div, dlp);
@@ -821,7 +1385,7 @@ public class MainActivity extends Activity {
     private void styleFlat(Button b, String text, int sp) {
         b.setText(text);
         b.setTextSize(sp);
-        b.setTextColor(Color.parseColor("#1F1D1B"));
+        b.setTextColor(cText());
         b.setAllCaps(false);
         b.setBackgroundColor(Color.TRANSPARENT);
         b.setPadding(0, 0, 0, 0);
@@ -858,56 +1422,74 @@ public class MainActivity extends Activity {
 
     // ---------- 底部 Tab ----------
 
-    private Button tabHome, tabSet;
+    private TabView tabHome, tabSet, tabRank;
+
+    private class TabView extends LinearLayout {
+        ImageView icon;
+        TextView label;
+        TabView(final int idx) {
+            super(MainActivity.this);
+            setOrientation(VERTICAL);
+            setGravity(Gravity.CENTER);
+            setPadding(0, dp(6), 0, dp(4));
+
+            icon = new ImageView(MainActivity.this);
+            int id = getResources().getIdentifier("ic_tab_" + (idx == 0 ? "home" : idx == 1 ? "search"
+                    : idx == 2 ? "rank" : "settings"), "drawable", getPackageName());
+            if (id != 0) icon.setImageResource(id);
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
+
+            label = new TextView(MainActivity.this);
+            label.setTextSize(11);
+            label.setGravity(Gravity.CENTER);
+            addView(label, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { showTab(idx); }
+            });
+        }
+        void setActive(boolean on) {
+            int c = on ? cAccent() : cMuted();
+            label.setTextColor(c);
+            try { icon.setColorFilter(c); } catch (Throwable e) { }
+        }
+    }
 
     private View buildTabs() {
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
-        tabBar.setBackgroundColor(Color.parseColor("#E9E5DF"));
+        tabBar.setBackgroundColor(dark ? 0xFF1B1B1B : 0xFFE9E5DF);
+        tabBar.setElevation(dp(6));
 
-        tabHome = new Button(this);
-        tabSearch = new Button(this);
-        tabRank = new Button(this);
-        tabSet = new Button(this);
-        styleFlat(tabHome, "主页", 14);
-        styleFlat(tabSearch, "搜索", 14);
-        styleFlat(tabRank, "排行", 14);
-        styleFlat(tabSet, "设置", 14);
-        tabHome.setTextColor(Color.parseColor("#1F1D1B"));
-        tabSearch.setTextColor(Color.parseColor("#7A736C"));
-        tabRank.setTextColor(Color.parseColor("#7A736C"));
-        tabSet.setTextColor(Color.parseColor("#7A736C"));
-        tabBar.addView(tabHome, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        tabBar.addView(tabSearch, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        tabBar.addView(tabRank, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        tabBar.addView(tabSet, new LinearLayout.LayoutParams(0, dp(48), 1f));
-
-        tabHome.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { showTab(0); }
-        });
-        tabSearch.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { showTab(1); }
-        });
-        tabRank.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { showTab(2); }
-        });
-        tabSet.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { showTab(3); }
-        });
+        tabHome = new TabView(0);
+        tabSearch = new TabView(1);
+        tabRank = new TabView(2);
+        tabSet = new TabView(3);
+        tabHome.label.setText("主页");
+        tabSearch.label.setText("搜索");
+        tabRank.label.setText("排行");
+        tabSet.label.setText("设置");
+        tabBar.addView(tabHome, new LinearLayout.LayoutParams(0, dp(56), 1f));
+        tabBar.addView(tabSearch, new LinearLayout.LayoutParams(0, dp(56), 1f));
+        tabBar.addView(tabRank, new LinearLayout.LayoutParams(0, dp(56), 1f));
+        tabBar.addView(tabSet, new LinearLayout.LayoutParams(0, dp(56), 1f));
         return tabBar;
     }
 
     private void showTab(int i) {
+        try { prefs.edit().putInt("tab", i).apply(); } catch (Throwable e) { }
         homeView.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
         searchView.setVisibility(i == 1 ? View.VISIBLE : View.GONE);
         rankingView.setVisibility(i == 2 ? View.VISIBLE : View.GONE);
         settingsView.setVisibility(i == 3 ? View.VISIBLE : View.GONE);
-        tabHome.setTextColor(Color.parseColor(i == 0 ? "#1F1D1B" : "#7A736C"));
-        tabSearch.setTextColor(Color.parseColor(i == 1 ? "#1F1D1B" : "#7A736C"));
-        tabRank.setTextColor(Color.parseColor(i == 2 ? "#1F1D1B" : "#7A736C"));
-        tabSet.setTextColor(Color.parseColor(i == 3 ? "#1F1D1B" : "#7A736C"));
+        if (tabHome != null) tabHome.setActive(i == 0);
+        if (tabSearch != null) tabSearch.setActive(i == 1);
+        if (tabRank != null) tabRank.setActive(i == 2);
+        if (tabSet != null) tabSet.setActive(i == 3);
         if (i == 2) {
-            if (rankResults.isEmpty()) runRanking();
+            if (rankResults.isEmpty() && !loadRankCache(rankWindow)) runRanking();
         }
         if (i == 3) {
             refreshSettings();
@@ -921,7 +1503,7 @@ public class MainActivity extends Activity {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextSize(13);
-        t.setTextColor(Color.parseColor("#8A8279"));
+        t.setTextColor(cMuted2());
         t.setPadding(0, dp(18), 0, dp(4));
         return t;
     }
@@ -930,14 +1512,14 @@ public class MainActivity extends Activity {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextSize(13);
-        t.setTextColor(Color.parseColor("#3B3733"));
+        t.setTextColor(cText2());
         t.setPadding(0, 0, 0, dp(6));
         return t;
     }
 
     private android.graphics.drawable.GradientDrawable flatBg() {
         android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setColor(Color.parseColor("#DFDBD5"));
+        bg.setColor(dark ? 0xFF2C2C2C : 0xFFDFDBD5);
         bg.setCornerRadius(dp(10));
         return bg;
     }
@@ -952,9 +1534,9 @@ public class MainActivity extends Activity {
     private Button flatButton(String text, View.OnClickListener l) {
         Button b = new Button(this);
         styleFlat(b, text, 14);
-        b.setTextColor(Color.parseColor("#1F1D1B"));
+        b.setTextColor(cText());
         android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setColor(Color.parseColor("#DFDBD5"));
+        bg.setColor(dark ? 0xFF2C2C2C : 0xFFDFDBD5);
         bg.setCornerRadius(dp(10));
         b.setBackground(bg);
         b.setOnClickListener(l);
@@ -966,12 +1548,12 @@ public class MainActivity extends Activity {
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
         v.setPadding(dp(16), dp(20), dp(16), dp(24));
-        v.setBackgroundColor(Color.parseColor("#F7F5F2"));
+        v.setBackgroundColor(cBg());
 
         TextView title = new TextView(this);
         title.setText("设置");
         title.setTextSize(22);
-        title.setTextColor(Color.parseColor("#1F1D1B"));
+        title.setTextColor(cText());
         v.addView(title);
 
         v.addView(sectionLabel("下载地址"));
@@ -1362,18 +1944,18 @@ public class MainActivity extends Activity {
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
         v.setPadding(dp(16), dp(20), dp(16), dp(8));
-        v.setBackgroundColor(Color.parseColor("#F7F5F2"));
+        v.setBackgroundColor(cBg());
 
         TextView t = new TextView(this);
         t.setText("搜索");
         t.setTextSize(22);
-        t.setTextColor(Color.parseColor("#1F1D1B"));
+        t.setTextColor(cText());
         v.addView(t);
 
         TextView hint = new TextView(this);
         hint.setText("标题关键词 / Tag / @作者名 / 作者主页链接");
         hint.setTextSize(12);
-        hint.setTextColor(Color.parseColor("#7A736C"));
+        hint.setTextColor(cMuted());
         hint.setPadding(0, dp(3), 0, dp(8));
         v.addView(hint);
 
@@ -1381,9 +1963,19 @@ public class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
 
         searchInput = new EditText(this);
+        searchInput.setText(prefs.getString("stext", ""));
+        searchInput.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
+            public void onTextChanged(CharSequence c, int a, int b, int d) { }
+            public void afterTextChanged(android.text.Editable ed) {
+                try { prefs.edit().putString("stext", ed.toString()).apply(); } catch (Throwable e) { }
+            }
+        });
         searchInput.setTextSize(14);
         searchInput.setSingleLine(true);
-        searchInput.setBackgroundColor(Color.WHITE);
+        searchInput.setBackgroundColor(cCard());
+        searchInput.setTextColor(cText());
+        searchInput.setHintTextColor(cMuted2());
         searchInput.setPadding(dp(12), dp(8), dp(12), dp(8));
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(40), 1f);
         lp1.rightMargin = dp(8);
@@ -1391,7 +1983,7 @@ public class MainActivity extends Activity {
 
         Button go = new Button(this);
         styleFlat(go, "搜索", 14);
-        go.setTextColor(Color.parseColor("#1F1D1B"));
+        go.setTextColor(cText());
         go.setBackground(flatBg());
         row.addView(go, new LinearLayout.LayoutParams(dp(76), dp(40)));
         v.addView(row);
@@ -1420,6 +2012,42 @@ public class MainActivity extends Activity {
         modeRow.addView(modeLink, new LinearLayout.LayoutParams(0, dp(34), 1f));
         v.addView(modeRow);
 
+        LinearLayout sortRow = new LinearLayout(this);
+        sortRow.setOrientation(LinearLayout.HORIZONTAL);
+        sortRow.setPadding(0, dp(6), 0, 0);
+        sortRel = new Button(this);
+        sortDate = new Button(this);
+        sortViews = new Button(this);
+        sortLikes = new Button(this);
+        styleFlat(sortRel, "相关", 12);
+        styleFlat(sortDate, "最新", 12);
+        styleFlat(sortViews, "播放", 12);
+        styleFlat(sortLikes, "点赞", 12);
+        LinearLayout.LayoutParams s1 = new LinearLayout.LayoutParams(0, dp(30), 1f);
+        s1.rightMargin = dp(6);
+        LinearLayout.LayoutParams s2 = new LinearLayout.LayoutParams(0, dp(30), 1f);
+        s2.rightMargin = dp(6);
+        LinearLayout.LayoutParams s3 = new LinearLayout.LayoutParams(0, dp(30), 1f);
+        s3.rightMargin = dp(6);
+        sortRow.addView(sortRel, s1);
+        sortRow.addView(sortDate, s2);
+        sortRow.addView(sortViews, s3);
+        sortRow.addView(sortLikes, new LinearLayout.LayoutParams(0, dp(30), 1f));
+        v.addView(sortRow);
+        sortRel.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) { setSort("relevance"); }
+        });
+        sortDate.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) { setSort("date"); }
+        });
+        sortViews.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) { setSort("views"); }
+        });
+        sortLikes.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) { setSort("likes"); }
+        });
+        applySortStyle();
+
         modeTitle.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) { searchMode = "title"; applyModeStyle(); }
         });
@@ -1441,7 +2069,7 @@ public class MainActivity extends Activity {
         loadingText = new TextView(this);
         loadingText.setText("加载中…");
         loadingText.setTextSize(12);
-        loadingText.setTextColor(Color.parseColor("#8A8279"));
+        loadingText.setTextColor(cMuted2());
         loadingText.setPadding(0, dp(4), 0, dp(4));
         loadingText.setVisibility(View.GONE);
         v.addView(loadingText);
@@ -1460,7 +2088,7 @@ public class MainActivity extends Activity {
 
         Button prev = new Button(this);
         styleFlat(prev, "←", 15);
-        prev.setTextColor(Color.parseColor("#1F1D1B"));
+        prev.setTextColor(cText());
         prev.setBackground(flatBg());
 
         page1 = new Button(this);
@@ -1480,7 +2108,7 @@ public class MainActivity extends Activity {
 
         Button next = new Button(this);
         styleFlat(next, "→", 15);
-        next.setTextColor(Color.parseColor("#1F1D1B"));
+        next.setTextColor(cText());
         next.setBackground(flatBg());
 
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(46), dp(38));
@@ -1535,8 +2163,7 @@ public class MainActivity extends Activity {
                         .setItems(ops, new DialogInterface.OnClickListener() {
                             public void onClick(DialogInterface d, int w) {
                                 if (w == 0) {
-                                    synchronized (queue) { queue.add(it.id); }
-                                    startWorker();
+                                    enqueue(it.id, it.title);
                                     showTab(0);
                                 } else if (w == 1) {
                                     startOnlineId(it.id);
@@ -1559,9 +2186,9 @@ public class MainActivity extends Activity {
 
     private void styleChip(Button b, boolean on) {
         android.graphics.drawable.GradientDrawable bg = flatBg();
-        if (on) bg.setColor(Color.parseColor("#8A7F72"));
+        if (on) bg.setColor(cAccent());
         b.setBackground(bg);
-        b.setTextColor(Color.parseColor(on ? "#FFFFFF" : "#1F1D1B"));
+        b.setTextColor(on ? Color.WHITE : cText());
     }
 
     private void applyRankChips() {
@@ -1583,18 +2210,18 @@ public class MainActivity extends Activity {
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
         v.setPadding(dp(16), dp(20), dp(16), dp(8));
-        v.setBackgroundColor(Color.parseColor("#F7F5F2"));
+        v.setBackgroundColor(cBg());
 
         TextView t = new TextView(this);
         t.setText("排行");
         t.setTextSize(22);
-        t.setTextColor(Color.parseColor("#1F1D1B"));
+        t.setTextColor(cText());
         v.addView(t);
 
         TextView sub = new TextView(this);
         sub.setText("取站内热门：今日/本周取 200 条，今年取 1000 条，过滤后排序");
         sub.setTextSize(11);
-        sub.setTextColor(Color.parseColor("#8A8279"));
+        sub.setTextColor(cMuted2());
         sub.setPadding(0, dp(3), 0, dp(8));
         v.addView(sub);
 
@@ -1636,17 +2263,25 @@ public class MainActivity extends Activity {
         styleFlat(refresh, "生成榜单", 13);
         refresh.setTextColor(Color.parseColor("#FFFFFF"));
         android.graphics.drawable.GradientDrawable rbg2 = flatBg();
-        rbg2.setColor(Color.parseColor("#8A7F72"));
+        rbg2.setColor(cAccent());
         refresh.setBackground(rbg2);
         row3.addView(refresh, new LinearLayout.LayoutParams(0, dp(36), 1f));
         v.addView(row3);
 
         rankStatus = new TextView(this);
         rankStatus.setTextSize(11);
-        rankStatus.setTextColor(Color.parseColor("#7A736C"));
+        rankStatus.setTextColor(cMuted());
         rankStatus.setPadding(0, 0, 0, dp(4));
         rankStatus.setText("");
         v.addView(rankStatus);
+
+        rankEmpty = new TextView(this);
+        rankEmpty.setTextSize(12);
+        rankEmpty.setTextColor(cMuted2());
+        rankEmpty.setGravity(Gravity.CENTER);
+        rankEmpty.setPadding(dp(20), dp(24), dp(20), dp(24));
+        rankEmpty.setVisibility(View.GONE);
+        v.addView(rankEmpty);
 
         rankAdapter = new SearchAdapter(rankResults);
         rankList = new ListView(this);
@@ -1657,7 +2292,7 @@ public class MainActivity extends Activity {
 
         rankMore = new Button(this);
         styleFlat(rankMore, "显示更多", 13);
-        rankMore.setTextColor(Color.parseColor("#1F1D1B"));
+        rankMore.setTextColor(cText());
         rankMore.setBackground(flatBg());
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(40));
@@ -1671,19 +2306,19 @@ public class MainActivity extends Activity {
         v.addView(rankSelectBar);
 
         winToday.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { rankWindow = "today"; applyRankChips(); }
+            public void onClick(View x) { switchWindow("today"); }
         });
         winWeek.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { rankWindow = "week"; applyRankChips(); }
+            public void onClick(View x) { switchWindow("week"); }
         });
         winYear.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { rankWindow = "year"; applyRankChips(); }
+            public void onClick(View x) { switchWindow("year"); }
         });
         metLikes.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { rankMetric = "likes"; applyRankChips(); }
+            public void onClick(View x) { switchMetric("likes"); }
         });
         metViews.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { rankMetric = "views"; applyRankChips(); }
+            public void onClick(View x) { switchMetric("views"); }
         });
         refresh.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) { runRanking(); }
@@ -1707,8 +2342,7 @@ public class MainActivity extends Activity {
                         .setItems(ops, new DialogInterface.OnClickListener() {
                             public void onClick(DialogInterface dd, int w) {
                                 if (w == 0) {
-                                    synchronized (queue) { queue.add(it.id); }
-                                    startWorker();
+                                    enqueue(it.id, it.title);
                                     showTab(0);
                                 } else if (w == 1) {
                                     startOnlineId(it.id);
@@ -1735,6 +2369,106 @@ public class MainActivity extends Activity {
 
         applyRankChips();
         return v;
+    }
+
+    private File rankCacheFile(String w) {
+        return new File(getFilesDir(), "rank_" + w + ".json");
+    }
+
+    private void saveRankCache(final String w) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("at", System.currentTimeMillis());
+                    o.put("pages", rankPagesFetched);
+                    JSONArray a = new JSONArray();
+                    synchronized (rankFetched) {
+                        for (int i = 0; i < rankFetched.size(); i++) {
+                            VideoItem it = rankFetched.get(i);
+                            JSONObject x = new JSONObject();
+                            x.put("id", it.id == null ? "" : it.id);
+                            x.put("t", it.title == null ? "" : it.title);
+                            x.put("u", it.uploader == null ? "" : it.uploader);
+                            x.put("d", it.date == null ? "" : it.date);
+                            x.put("l", it.likes);
+                            x.put("v", it.views);
+                            x.put("th", it.thumb == null ? "" : it.thumb);
+                            a.put(x);
+                        }
+                    }
+                    o.put("items", a);
+                    FileOutputStream fos = new FileOutputStream(rankCacheFile(w));
+                    fos.write(o.toString().getBytes("UTF-8"));
+                    fos.close();
+                } catch (Throwable e) { }
+            }
+        }).start();
+    }
+
+    private boolean loadRankCache(String w) {
+        try {
+            File f = rankCacheFile(w);
+            if (!f.exists() || f.length() == 0) return false;
+            java.io.FileInputStream fis = new java.io.FileInputStream(f);
+            byte[] buf = new byte[(int) f.length()];
+            int off = 0, n;
+            while (off < buf.length && (n = fis.read(buf, off, buf.length - off)) > 0) off += n;
+            fis.close();
+            JSONObject o = new JSONObject(new String(buf, 0, off, "UTF-8"));
+            long at = o.optLong("at", 0);
+            if (at < cutoffMillis(w)) return false;
+            JSONArray a = o.optJSONArray("items");
+            if (a == null || a.length() == 0) return false;
+            List<VideoItem> got = new ArrayList<VideoItem>();
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject x = a.getJSONObject(i);
+                VideoItem it = new VideoItem();
+                it.id = x.optString("id");
+                it.title = x.optString("t");
+                it.uploader = x.optString("u");
+                it.date = x.optString("d");
+                it.likes = x.optLong("l", 0);
+                it.views = x.optLong("v", 0);
+                String th = x.optString("th");
+                it.thumb = th.length() == 0 ? null : th;
+                got.add(it);
+            }
+            synchronized (rankFetched) {
+                rankFetched.clear();
+                rankFetched.addAll(got);
+            }
+            rankPagesFetched = o.optInt("pages", (rankFetched.size() + 49) / 50);
+            rebuildRank(true);
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private void switchMetric(String m) {
+        rankMetric = m;
+        applyRankChips();
+        boolean empty;
+        synchronized (rankFetched) { empty = rankFetched.isEmpty(); }
+        if (empty) {
+            if (!loadRankCache(rankWindow)) runRanking();
+            return;
+        }
+        rebuildRank(true);
+    }
+
+    private void switchWindow(String w) {
+        rankWindow = w;
+        applyRankChips();
+        rankResults.clear();
+        synchronized (rankAll) { rankAll.clear(); }
+        synchronized (rankFetched) { rankFetched.clear(); }
+        rankPagesFetched = 0;
+        rankRunning = false;
+        if (rankAdapter != null) rankAdapter.notifyDataSetChanged();
+        if (rankStatus != null) rankStatus.setText("");
+        if (!loadRankCache(w)) runRanking();
     }
 
     private static long cutoffMillis(String w) {
@@ -1805,11 +2539,24 @@ public class MainActivity extends Activity {
 
     private void rebuildRank(final boolean first) {
         long cutoff = cutoffMillis(rankWindow);
-        final List<VideoItem> filtered = new ArrayList<VideoItem>();
+        List<VideoItem> filtered = new ArrayList<VideoItem>();
         for (int i = 0; i < rankFetched.size(); i++) {
             VideoItem it = rankFetched.get(i);
             long tt = parseTime(it.date);
             if (tt <= 0 || tt >= cutoff) filtered.add(it);
+        }
+        rankExtended = false;
+        // 今日榜刚过零点时几乎必然为空，不足 10 条就放到最近 24 小时
+        if ("today".equals(rankWindow) && filtered.size() < 10) {
+            long backup = System.currentTimeMillis() - 24L * 3600 * 1000;
+            List<VideoItem> wide = new ArrayList<VideoItem>();
+            for (int i = 0; i < rankFetched.size(); i++) {
+                VideoItem it = rankFetched.get(i);
+                long tt = parseTime(it.date);
+                if (tt <= 0 || tt >= backup) wide.add(it);
+            }
+            filtered = wide;
+            rankExtended = true;
         }
         final boolean byLikes = "likes".equals(rankMetric);
         java.util.Collections.sort(filtered, new java.util.Comparator<VideoItem>() {
@@ -1839,12 +2586,30 @@ public class MainActivity extends Activity {
     private void updateRankStatus() {
         if (rankStatus == null) return;
         boolean byLikes = "likes".equals(rankMetric);
-        rankStatus.setText(windowLabel(rankWindow) + " · "
+        String winLabel = rankExtended ? "今日（不足 10 条，已扩到最近 24 小时）" : windowLabel(rankWindow);
+        rankStatus.setText(winLabel + " · "
                 + (byLikes ? "按点赞" : "按播放") + " · 显示 " + rankResults.size()
                 + " / " + rankAll.size() + "（已抓 " + rankFetched.size() + " 条）");
+        boolean empty = rankResults.isEmpty();
+        if (rankEmpty != null) {
+            if (empty && !rankRunning) {
+                String hint;
+                if ("today".equals(rankWindow)) {
+                    hint = "最近 24 小时也没有较新的内容\n点「生成榜单」重新抓取，或看看「本周」";
+                } else if ("week".equals(rankWindow)) {
+                    hint = "本周还没有符合的内容\n可以切到「今年」或点「生成榜单」重新抓取";
+                } else {
+                    hint = "没有抓到符合条件的内容\n点「生成榜单」重新抓取";
+                }
+                rankEmpty.setText(hint);
+                rankEmpty.setVisibility(View.VISIBLE);
+            } else {
+                rankEmpty.setVisibility(View.GONE);
+            }
+        }
         if (rankMore != null) {
             boolean more = rankResults.size() < rankAll.size() || rankPagesFetched < 20;
-            rankMore.setVisibility(more ? View.VISIBLE : View.GONE);
+            rankMore.setVisibility(more && !empty ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -1862,6 +2627,7 @@ public class MainActivity extends Activity {
                     }
                     fetchRankPages(initial);
                     rebuildRank(true);
+                    saveRankCache(rankWindow);
                 } catch (final Throwable e) {
                     ui.post(new Runnable() {
                         public void run() {
@@ -1893,6 +2659,7 @@ public class MainActivity extends Activity {
                 try {
                     fetchRankPages(4);
                     rebuildRank(false);
+                    saveRankCache(rankWindow);
                 } catch (final Throwable e) {
                     ui.post(new Runnable() {
                         public void run() {
@@ -1913,6 +2680,7 @@ public class MainActivity extends Activity {
         if (more) { loadVideos(lastFilter, lastLabel, true); return; }
         final String q = text == null ? "" : text.trim();
         if (q.length() == 0) { toast("先输入点东西"); return; }
+        lastQuery = q;
         toast("搜索中…");
         new Thread(new Runnable() {
             public void run() {
@@ -1922,7 +2690,7 @@ public class MainActivity extends Activity {
                     if ("title".equals(searchMode)) {
                         fetchPath = "search";
                         knownTotal = -1;
-                        loadVideos("query=" + enc + "&type=videos&sort=relevance",
+                        loadVideos("query=" + enc + "&type=videos&sort=" + searchSort,
                                 "标题「" + q + "」", false);
                         return;
                     }
@@ -1998,22 +2766,41 @@ public class MainActivity extends Activity {
 
     private List<String[]> userCandidates(String enc) throws Exception {
         JSONObject users = new JSONObject(httpText(
-                "https://api.iwara.tv/autocomplete/users?query=" + enc, null));
+                "https://api.iwara.tv/search?query=" + enc + "&type=users&limit=8", null));
         JSONArray ur = users.optJSONArray("results");
         List<String[]> out = new ArrayList<String[]>();
         if (ur == null) return out;
-        int checked = 0;
-        for (int i = 0; i < ur.length() && checked < 8; i++) {
+
+        // 服务端已过滤封禁账号，这里再兜一层；最多检查 4 个候选
+        List<JSONObject> cands = new ArrayList<JSONObject>();
+        for (int i = 0; i < ur.length() && cands.size() < 4; i++) {
             JSONObject u = ur.getJSONObject(i);
-            String uid = u.optString("id", "");
-            String st = u.optString("status", "");
-            if (uid.length() == 0) continue;
-            if ("banned".equalsIgnoreCase(st)) continue;
-            checked++;
-            if (!hasWorks(uid)) continue;
-            out.add(new String[] { "user", uid,
+            if (u.optString("id", "").length() == 0) continue;
+            if ("banned".equalsIgnoreCase(u.optString("status", ""))) continue;
+            cands.add(u);
+        }
+        if (cands.isEmpty()) return out;
+
+        // 并行检查作品数，总耗时≈最慢的一个
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(Math.min(4, cands.size()));
+        List<java.util.concurrent.Future<Boolean>> fs =
+                new ArrayList<java.util.concurrent.Future<Boolean>>();
+        for (int i = 0; i < cands.size(); i++) {
+            final String uid = cands.get(i).optString("id");
+            fs.add(pool.submit(new java.util.concurrent.Callable<Boolean>() {
+                public Boolean call() { return hasWorks(uid); }
+            }));
+        }
+        for (int i = 0; i < cands.size(); i++) {
+            boolean ok;
+            try { ok = Boolean.TRUE.equals(fs.get(i).get()); } catch (Throwable e) { ok = false; }
+            if (!ok) continue;
+            JSONObject u = cands.get(i);
+            out.add(new String[] { "user", u.optString("id"),
                     "作者：" + u.optString("name") + " (@" + u.optString("username") + ")" });
         }
+        pool.shutdown();
         return out;
     }
 
@@ -2162,16 +2949,37 @@ public class MainActivity extends Activity {
         loadSearchThumbs();
     }
 
+    private void setSort(String s) {
+        searchSort = s;
+        applySortStyle();
+        if ("title".equals(searchMode) && lastQuery.length() > 0) doSearch(lastQuery, false);
+    }
+
+    private void applySortStyle() {
+        if (sortRel == null) return;
+        try { prefs.edit().putString("ssort", searchSort).apply(); } catch (Throwable e) { }
+        Button[] all = new Button[] { sortRel, sortDate, sortViews, sortLikes };
+        String[] keys = new String[] { "relevance", "date", "views", "likes" };
+        for (int i = 0; i < all.length; i++) {
+            boolean on = keys[i].equals(searchSort);
+            android.graphics.drawable.GradientDrawable bg = flatBg();
+            if (on) bg.setColor(cSortSel());
+            all[i].setBackground(bg);
+            all[i].setTextColor(on ? cText() : cMuted());
+        }
+    }
+
     private void applyModeStyle() {
         if (modeTag == null) return;
+        try { prefs.edit().putString("smode", searchMode).apply(); } catch (Throwable e) { }
         Button[] all = new Button[] { modeTitle, modeTag, modeAuthor, modeLink };
         String[] keys = new String[] { "title", "tag", "author", "link" };
         for (int i = 0; i < all.length; i++) {
             boolean on = keys[i].equals(searchMode);
             android.graphics.drawable.GradientDrawable bg = flatBg();
-            if (on) bg.setColor(Color.parseColor("#8A7F72"));
+            if (on) bg.setColor(cAccent());
             all[i].setBackground(bg);
-            all[i].setTextColor(Color.parseColor(on ? "#FFFFFF" : "#1F1D1B"));
+            all[i].setTextColor(on ? Color.WHITE : cText());
         }
     }
 
@@ -2183,13 +2991,13 @@ public class MainActivity extends Activity {
 
         final TextView count = new TextView(this);
         count.setTextSize(12);
-        count.setTextColor(Color.parseColor("#3B3733"));
+        count.setTextColor(cText2());
         count.setGravity(Gravity.CENTER_VERTICAL);
         bar.addView(count, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
         Button all = new Button(this);
         styleFlat(all, "全选", 13);
-        all.setTextColor(Color.parseColor("#1F1D1B"));
+        all.setTextColor(cText());
         all.setBackground(flatBg());
         bar.addView(all, new LinearLayout.LayoutParams(dp(56), dp(38)));
 
@@ -2197,7 +3005,7 @@ public class MainActivity extends Activity {
         styleFlat(dl, "下载", 13);
         dl.setTextColor(Color.parseColor("#FFFFFF"));
         android.graphics.drawable.GradientDrawable dlbg = flatBg();
-        dlbg.setColor(Color.parseColor("#8A7F72"));
+        dlbg.setColor(cAccent());
         dl.setBackground(dlbg);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(56), dp(38));
         slp.leftMargin = dp(6);
@@ -2205,7 +3013,7 @@ public class MainActivity extends Activity {
 
         Button cancel = new Button(this);
         styleFlat(cancel, "取消", 13);
-        cancel.setTextColor(Color.parseColor("#1F1D1B"));
+        cancel.setTextColor(cText());
         cancel.setBackground(flatBg());
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(56), dp(38));
         clp.leftMargin = dp(6);
@@ -2227,7 +3035,7 @@ public class MainActivity extends Activity {
                 for (int i = 0; i < data.size(); i++) {
                     String id = data.get(i).id;
                     if (selectedIds.contains(id)) {
-                        synchronized (queue) { queue.add(id); }
+                        enqueue(id, data.get(i).title);
                         n++;
                     }
                 }
@@ -2235,7 +3043,6 @@ public class MainActivity extends Activity {
                 selecting = false;
                 refreshSelection();
                 toast("已加入队列 " + n + " 个");
-                startWorker();
             }
         });
         cancel.setOnClickListener(new View.OnClickListener() {
@@ -2273,9 +3080,9 @@ public class MainActivity extends Activity {
                 nums[i].setText(String.valueOf(p + 1));
                 nums[i].setVisibility(View.VISIBLE);
                 boolean cur = (p == idx);
-                nums[i].setTextColor(Color.parseColor(cur ? "#FFFFFF" : "#1F1D1B"));
+                nums[i].setTextColor(cur ? Color.WHITE : cText());
                 android.graphics.drawable.GradientDrawable bg = flatBg();
-                if (cur) bg.setColor(Color.parseColor("#8A7F72"));
+                if (cur) bg.setColor(cAccent());
                 nums[i].setBackground(bg);
                 nums[i].setEnabled(true);
             } else {
@@ -2329,13 +3136,32 @@ public class MainActivity extends Activity {
     }
 
     private Bitmap fetchBitmap(String url) throws Exception {
+        // 先查本地封面缓存，重开 App 也不用重新下载
+        File dir = new File(getCacheDir(), "thumbs_net");
+        dir.mkdirs();
+        File cache = new File(dir, sha1(url).substring(0, 32) + ".jpg");
+        if (cache.exists() && cache.length() > 0) {
+            Bitmap hit = BitmapFactory.decodeFile(cache.getAbsolutePath());
+            if (hit != null) return hit;
+        }
         Http r = open(url, null);
         try {
-            Bitmap bm = BitmapFactory.decodeStream(r.body);
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = r.body.read(buf)) > 0) bos.write(buf, 0, n);
+            byte[] data = bos.toByteArray();
+            Bitmap bm = BitmapFactory.decodeByteArray(data, 0, data.length);
             if (bm == null) return null;
             int w = 192;
             int h = Math.max(1, bm.getHeight() * w / bm.getWidth());
-            return Bitmap.createScaledBitmap(bm, w, h, true);
+            Bitmap small = Bitmap.createScaledBitmap(bm, w, h, true);
+            try {
+                FileOutputStream fo = new FileOutputStream(cache);
+                small.compress(Bitmap.CompressFormat.JPEG, 80, fo);
+                fo.close();
+            } catch (Throwable e) { }
+            return small;
         } finally {
             r.close();
         }
@@ -2369,7 +3195,7 @@ public class MainActivity extends Activity {
                 img = new ImageView(MainActivity.this);
                 img.setLayoutParams(new LinearLayout.LayoutParams(dp(66), dp(38)));
                 img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                img.setBackgroundColor(Color.parseColor("#D8D2CB"));
+                img.setBackgroundColor(cPh());
                 row.addView(img);
 
                 LinearLayout col = new LinearLayout(MainActivity.this);
@@ -2378,14 +3204,14 @@ public class MainActivity extends Activity {
 
                 t1 = new TextView(MainActivity.this);
                 t1.setTextSize(13);
-                t1.setTextColor(Color.parseColor("#1F1D1B"));
+                t1.setTextColor(cText());
                 t1.setMaxLines(2);
                 t1.setEllipsize(TextUtils.TruncateAt.END);
                 col.addView(t1);
 
                 t2 = new TextView(MainActivity.this);
                 t2.setTextSize(11);
-                t2.setTextColor(Color.parseColor("#7A736C"));
+                t2.setTextColor(cMuted());
                 t2.setMaxLines(1);
                 col.addView(t2);
 
@@ -2493,8 +3319,25 @@ public class MainActivity extends Activity {
         startOnlineId(id);
     }
 
+    private Player openPlayer;
+    private Runnable openPlayerReady;
+
+    private void playWhenReady(final String local) {
+        ui.post(new Runnable() {
+            public void run() {
+                if (openPlayer != null) {
+                    openPlayer.open(local, 0);
+                }
+            }
+        });
+    }
+
     private void startOnlineId(String idv) {
         final String id = idv;
+        // 立刻弹出播放器（带加载提示），解析放到后台
+        ui.post(new Runnable() {
+            public void run() { showPlayer(null, id); }
+        });
         setStatus("解析在线地址…");
         new Thread(new Runnable() {
             public void run() {
@@ -2503,14 +3346,13 @@ public class MainActivity extends Activity {
                     String title = v.optString("title", id).trim();
                     String[] pick = pickDownload(v, stQ);
                     if (pick == null) { setStatus("没有可播放的格式"); return; }
-                    int p = ensureProxy();
+                    int port = ensureProxy();
                     String token = "t" + System.currentTimeMillis();
                     routes.put(token, pick[0]);
-                    final String local = "http://127.0.0.1:" + p + "/" + token + ".mp4";
+                    routeVid.put(token, id);
+                    final String local = "http://127.0.0.1:" + port + "/" + token + ".mp4";
                     setStatus("在线播放：" + title + "（" + pick[1] + "）");
-                    ui.post(new Runnable() {
-                        public void run() { showPlayer(local, id); }
-                    });
+                    playWhenReady(local);
                 } catch (Throwable e) {
                     setStatus("在线解析失败：" + String.valueOf(e.getMessage()));
                 }
@@ -2519,36 +3361,153 @@ public class MainActivity extends Activity {
     }
 
     private boolean rotated = false;
+    private float lastTouchX = 0;
+    private FrameLayout activeChrome;
+    private TextureView activeTee;
+    private Player activePlayer;
+    private int prevOrientation = -100;
     private int pendingSeek = 0;
 
-    private void layoutVideo(View vv, int vw, int vh, boolean rot) {
+    private void layoutVideo(FrameLayout chrome, View tee, int vw, int vh, boolean rot) {
         if (vw <= 0 || vh <= 0) return;
         int sw = getResources().getDisplayMetrics().widthPixels;
         int sh = getResources().getDisplayMetrics().heightPixels;
-        double aspect = (double) vw / (double) vh;
-        if (rot) aspect = 1.0 / aspect;
-        int dw = sw;
-        int dh = (int) Math.round(sw / aspect);
-        if (dh > sh) {
-            dh = sh;
-            dw = (int) Math.round(sh * aspect);
-        }
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) vv.getLayoutParams();
+        double va = (double) vw / (double) vh;
+
+        int cw = rot ? sh : sw;
+        int ch = rot ? sw : sh;
+        FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) chrome.getLayoutParams();
+        clp.width = cw;
+        clp.height = ch;
+        clp.gravity = Gravity.CENTER;
+        chrome.setLayoutParams(clp);
+        chrome.setPivotX(cw / 2f);
+        chrome.setPivotY(ch / 2f);
+        chrome.setRotation(rot ? 90f : 0f);
+
+        int tw, th;
         if (rot) {
-            lp.width = dh;
-            lp.height = dw;
-            vv.setRotation(90f);
+            // 旋转后：tee 的高 = 视觉宽(≤屏幕宽)，tee 的宽 = 视觉高(≤屏幕高)
+            th = (int) Math.min(sw, Math.round(sh / va));
+            tw = (int) Math.round(th * va);
+            if (tw > sh) {
+                tw = sh;
+                th = (int) Math.round(tw / va);
+            }
         } else {
-            lp.width = dw;
-            lp.height = dh;
-            vv.setRotation(0f);
+            tw = sw;
+            th = (int) Math.round(sw / va);
+            if (th > sh) {
+                th = sh;
+                tw = (int) Math.round(sh * va);
+            }
         }
-        vv.setLayoutParams(lp);
-        vv.requestLayout();
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(tw, th);
+        tlp.gravity = Gravity.CENTER;
+        tee.setLayoutParams(tlp);
+        chrome.requestLayout();
     }
 
-    private void switchQuality(final String vid, final String mode, final int pos,
-                               final VideoView vv) {
+    // TextureView 才能真旋转：SurfaceView 的画面是独立图层，setRotation 对它无效
+    private class Player implements MediaController.MediaPlayerControl {
+        final TextureView tv;
+        MediaPlayer mp;
+        int vw, vh;
+        Runnable onSized;
+        String lastUrl;
+        int lastSeek;
+        boolean completed;
+        int errCount;
+        long openedAt;
+        long lastPosTime;
+        int lastPos;
+        Runnable onOpen;
+
+        Player(TextureView t) { tv = t; }
+
+        void open(final String url, final int seekTo) {
+            release();
+            lastUrl = url;
+            lastSeek = seekTo;
+            completed = false;
+            openedAt = System.currentTimeMillis();
+            lastPosTime = System.currentTimeMillis();
+            lastPos = -1;
+            if (onOpen != null) onOpen.run();
+            try {
+                MediaPlayer m = new MediaPlayer();
+                m.setAudioStreamType(AudioManager.STREAM_MUSIC);
+                m.setSurface(new Surface(tv.getSurfaceTexture()));
+                m.setDataSource(MainActivity.this, Uri.parse(url));
+                m.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                    public void onPrepared(MediaPlayer m2) {
+                        mp = m2;
+                        vw = m2.getVideoWidth();
+                        vh = m2.getVideoHeight();
+                        if (onSized != null) onSized.run();
+                        if (seekTo > 0) {
+                            try { m2.seekTo(seekTo); } catch (Throwable e) { }
+                        }
+                        try { m2.start(); } catch (Throwable e) { }
+                        if (playSpeed != 1f) {
+                            new Handler().postDelayed(new Runnable() {
+                                public void run() { applySpeed(mp, playSpeed); }
+                            }, 300);
+                        }
+                    }
+                });
+                m.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                    public void onCompletion(MediaPlayer m2) { completed = true; }
+                });
+                m.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                    public boolean onError(MediaPlayer m2, int what, int extra) {
+                        // -38：在线转发链路的一次瞬时中断，画面通常还在继续，忽略
+                        if (what == -38 || extra == -38) return true;
+                        long age = System.currentTimeMillis() - openedAt;
+                        if (age < 1500) return true;      // 刚绑定 surface 时的瞬时报错，忽略
+                        if (errCount < 1 && lastUrl != null) {
+                            errCount++;
+                            int pos = 0;
+                            try { pos = m2.getCurrentPosition(); } catch (Throwable e) { }
+                            if (pos <= 0) pos = lastSeek;
+                            final int seekBack = pos;
+                            new Handler().postDelayed(new Runnable() {
+                                public void run() { open(lastUrl, seekBack); }
+                            }, 500);
+                        } else {
+                            toast("播放器报错 " + what + "/" + extra);
+                        }
+                        return true;
+                    }
+                });
+                m.prepareAsync();
+                mp = m;
+            } catch (Throwable e) {
+                toast("放不起来：" + String.valueOf(e.getMessage()));
+            }
+        }
+
+        void release() {
+            if (mp != null) {
+                try { mp.release(); } catch (Throwable e) { }
+                mp = null;
+            }
+        }
+
+        public void start() { try { if (mp != null) mp.start(); } catch (Throwable e) { } }
+        public void pause() { try { if (mp != null) mp.pause(); } catch (Throwable e) { } }
+        public int getDuration() { try { return mp != null ? mp.getDuration() : 0; } catch (Throwable e) { return 0; } }
+        public int getCurrentPosition() { try { return mp != null ? mp.getCurrentPosition() : 0; } catch (Throwable e) { return 0; } }
+        public void seekTo(int pos) { try { if (mp != null) mp.seekTo(pos); } catch (Throwable e) { } }
+        public boolean isPlaying() { try { return mp != null && mp.isPlaying(); } catch (Throwable e) { return false; } }
+        public int getBufferPercentage() { return 0; }
+        public boolean canPause() { return true; }
+        public boolean canSeekBackward() { return true; }
+        public boolean canSeekForward() { return true; }
+        public int getAudioSessionId() { try { return mp != null ? mp.getAudioSessionId() : 0; } catch (Throwable e) { return 0; } }
+    }
+
+    private void switchQuality(final String vid, final String mode, final int pos, final Player p) {
         toast("切换到 " + mode + "…");
         new Thread(new Runnable() {
             public void run() {
@@ -2556,16 +3515,13 @@ public class MainActivity extends Activity {
                     JSONObject v = fetchMeta(vid);
                     String[] pick = pickDownload(v, mode);
                     if (pick == null) { postToast("没有这个画质"); return; }
-                    int p = ensureProxy();
+                    int port = ensureProxy();
                     String token = "t" + System.currentTimeMillis();
                     routes.put(token, pick[0]);
-                    final String local = "http://127.0.0.1:" + p + "/" + token + ".mp4";
-                    pendingSeek = pos;
+                    routeVid.put(token, vid + "_" + mode);
+                    final String local = "http://127.0.0.1:" + port + "/" + token + ".mp4";
                     ui.post(new Runnable() {
-                        public void run() {
-                            try { vv.stopPlayback(); } catch (Throwable e) { }
-                            vv.setVideoURI(Uri.parse(local));
-                        }
+                        public void run() { p.open(local, pos); }
                     });
                     postToast("已切到 " + pick[1]);
                 } catch (Throwable e) {
@@ -2575,21 +3531,146 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private static String fmtTime(int ms) {
+        if (ms < 0) ms = 0;
+        int sec = ms / 1000;
+        int m = sec / 60;
+        int ss = sec % 60;
+        return String.format("%02d:%02d", m, ss);
+    }
+
+    // 播放器里的选择弹窗：系统 AlertDialog 是独立窗口转不了，这里自绘一个
+    private void showChooser(String title, final String[] items,
+                             final DialogInterface.OnClickListener cb) {
+        final Dialog dlg = new Dialog(this,
+                android.R.style.Theme_Translucent_NoTitleBar_Fullscreen);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#88000000"));
+        root.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { dlg.dismiss(); }
+        });
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundColor(cBg());
+        card.setPadding(dp(18), dp(12), dp(18), dp(12));
+        card.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { }
+        });
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(15);
+        t.setTextColor(cText());
+        t.setPadding(0, 0, 0, dp(6));
+        card.addView(t);
+
+        for (int i = 0; i < items.length; i++) {
+            final int idx = i;
+            TextView row = new TextView(this);
+            row.setText(items[i]);
+            row.setTextSize(15);
+            row.setTextColor(cText2());
+            row.setPadding(0, dp(11), 0, dp(11));
+            row.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    dlg.dismiss();
+                    cb.onClick(dlg, idx);
+                }
+            });
+            card.addView(row);
+        }
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(230), LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.CENTER;
+        root.addView(card, lp);
+        if (rotated) card.setRotation(90f);
+
+        dlg.setContentView(root);
+        dlg.show();
+    }
+
     private void showPlayer(final String url, final String vid) {
         try {
-            final Dialog d = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            final Dialog d = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
+                public void onBackPressed() { dismiss(); }
+            };
             final FrameLayout root = new FrameLayout(this);
             root.setBackgroundColor(Color.BLACK);
 
-            final VideoView vv = new VideoView(this);
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+            // chrome 跟着画面一起转，里面的控制条和按钮才会和视频同向
+            final FrameLayout chrome = new FrameLayout(this);
+            FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-            lp.gravity = Gravity.CENTER;
-            root.addView(vv, lp);
+            clp.gravity = Gravity.CENTER;
+            root.addView(chrome, clp);
 
-            final MediaController mc = new MediaController(this);
-            mc.setAnchorView(vv);
-            vv.setMediaController(mc);
+            final TextureView tee = new TextureView(this);
+            chrome.addView(tee, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+
+            final Player p = new Player(tee);
+            openPlayer = p;
+            activeChrome = chrome;
+            activeTee = tee;
+            activePlayer = p;
+            p.onSized = new Runnable() {
+                public void run() { layoutVideo(chrome, tee, p.vw, p.vh, false); }
+            };
+
+            final LinearLayout ctl = new LinearLayout(this);
+            ctl.setOrientation(LinearLayout.HORIZONTAL);
+            ctl.setGravity(Gravity.CENTER_VERTICAL);
+            ctl.setBackgroundColor(Color.parseColor("#99000000"));
+            ctl.setPadding(dp(6), dp(2), dp(6), dp(2));
+
+            final Button playBtn = new Button(this);
+            styleFlat(playBtn, "❚❚", 12);
+            playBtn.setTextColor(Color.WHITE);
+            playBtn.setBackgroundColor(Color.TRANSPARENT);
+            playBtn.setMinWidth(0);
+            playBtn.setMinHeight(0);
+            ctl.addView(playBtn, new LinearLayout.LayoutParams(dp(42), dp(32)));
+
+            final SeekBar seek = new SeekBar(this);
+            android.graphics.drawable.GradientDrawable trackBg =
+                    new android.graphics.drawable.GradientDrawable();
+            trackBg.setColor(Color.parseColor("#55FFFFFF"));
+            trackBg.setCornerRadius(dp(2));
+            trackBg.setSize(0, dp(4));
+            android.graphics.drawable.GradientDrawable trackPr =
+                    new android.graphics.drawable.GradientDrawable();
+            trackPr.setColor(Color.parseColor("#FF2FA8A0"));
+            trackPr.setCornerRadius(dp(2));
+            trackPr.setSize(0, dp(4));
+            android.graphics.drawable.ClipDrawable clipPr =
+                    new android.graphics.drawable.ClipDrawable(
+                            trackPr, Gravity.LEFT, android.graphics.drawable.ClipDrawable.HORIZONTAL);
+            android.graphics.drawable.LayerDrawable track =
+                    new android.graphics.drawable.LayerDrawable(
+                            new android.graphics.drawable.Drawable[] { trackBg, clipPr });
+            track.setId(0, android.R.id.background);
+            track.setId(1, android.R.id.progress);
+            seek.setProgressDrawable(track);
+            android.graphics.drawable.GradientDrawable thumb =
+                    new android.graphics.drawable.GradientDrawable();
+            thumb.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            thumb.setColor(Color.parseColor("#FF2FA8A0"));
+            thumb.setSize(dp(14), dp(14));
+            seek.setThumb(thumb);
+            seek.setSplitTrack(false);
+            ctl.addView(seek, new LinearLayout.LayoutParams(0, dp(32), 1f));
+
+            final TextView timeTv = new TextView(this);
+            timeTv.setTextColor(Color.WHITE);
+            timeTv.setTextSize(11);
+            timeTv.setText("00:00 / 00:00");
+            ctl.addView(timeTv);
+
+            FrameLayout.LayoutParams ctllp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, dp(38));
+            ctllp.gravity = Gravity.BOTTOM;
+            chrome.addView(ctl, ctllp);
 
             final ImageButton rotBtn = new ImageButton(this);
             rotBtn.setImageResource(android.R.drawable.ic_menu_rotate);
@@ -2598,12 +3679,7 @@ public class MainActivity extends Activity {
             rbg.setCornerRadius(dp(22));
             rotBtn.setBackground(rbg);
             rotBtn.setPadding(dp(9), dp(9), dp(9), dp(9));
-            rotBtn.setVisibility(View.GONE);
-            FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(dp(44), dp(44));
-            rlp.gravity = Gravity.BOTTOM | Gravity.END;
-            rlp.bottomMargin = dp(112);
-            rlp.rightMargin = dp(16);
-            root.addView(rotBtn, rlp);
+
 
             final Button qBtn = new Button(this);
             qBtn.setText("画质");
@@ -2616,79 +3692,315 @@ public class MainActivity extends Activity {
             qBtn.setMinWidth(0);
             qBtn.setMinHeight(0);
             qBtn.setPadding(0, 0, 0, 0);
-            qBtn.setVisibility(View.GONE);
-            FrameLayout.LayoutParams qlp = new FrameLayout.LayoutParams(dp(52), dp(36));
-            qlp.gravity = Gravity.BOTTOM | Gravity.END;
-            qlp.bottomMargin = dp(116);
-            qlp.rightMargin = dp(68);
-            root.addView(qBtn, qlp);
 
-            final int[] vs = new int[] { 0, 0 };
-            vv.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                public void onPrepared(MediaPlayer mp) {
-                    vs[0] = mp.getVideoWidth();
-                    vs[1] = mp.getVideoHeight();
-                    layoutVideo(vv, vs[0], vs[1], rotated);
-                    if (pendingSeek > 0) {
-                        try { vv.seekTo(pendingSeek); } catch (Throwable e) { }
-                        pendingSeek = 0;
+
+            final String[] spdLabels = new String[] { "0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "2.0x" };
+            final float[] spdVals = new float[] { 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f };
+            final Button spdBtn = new Button(this);
+            spdBtn.setText(String.format("%.1fx", playSpeed));
+            spdBtn.setTextSize(12);
+            spdBtn.setTextColor(Color.WHITE);
+            android.graphics.drawable.GradientDrawable sbg = new android.graphics.drawable.GradientDrawable();
+            sbg.setColor(Color.parseColor("#77000000"));
+            sbg.setCornerRadius(dp(18));
+            spdBtn.setBackground(sbg);
+            spdBtn.setMinWidth(0);
+            spdBtn.setMinHeight(0);
+            spdBtn.setPadding(0, 0, 0, 0);
+            LinearLayout btnRow = new LinearLayout(this);
+            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            btnRow.setGravity(Gravity.CENTER_VERTICAL);
+            FrameLayout.LayoutParams brp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+            brp.gravity = Gravity.BOTTOM | Gravity.END;
+            brp.bottomMargin = dp(44);
+            brp.rightMargin = dp(8);
+            chrome.addView(btnRow, brp);
+
+            LinearLayout.LayoutParams qb = new LinearLayout.LayoutParams(dp(52), dp(34));
+            qb.rightMargin = dp(6);
+            btnRow.addView(qBtn, qb);
+            LinearLayout.LayoutParams sb2 = new LinearLayout.LayoutParams(dp(52), dp(34));
+            sb2.rightMargin = dp(6);
+            btnRow.addView(spdBtn, sb2);
+            btnRow.addView(rotBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+            final boolean[] shown = new boolean[] { true };
+            final Runnable applyVis = new Runnable() {
+                public void run() {
+                    int v = shown[0] ? View.VISIBLE : View.GONE;
+                    ctl.setVisibility(v);
+                    rotBtn.setVisibility(v);
+                    spdBtn.setVisibility(v);
+                    qBtn.setVisibility(shown[0] && vid != null ? View.VISIBLE : View.GONE);
+                }
+            };
+
+            final boolean[] longFired = new boolean[] { false };
+
+            final TextView seekHint = new TextView(this);
+            seekHint.setTextColor(Color.WHITE);
+            seekHint.setTextSize(16);
+            android.graphics.drawable.GradientDrawable shbg = new android.graphics.drawable.GradientDrawable();
+            shbg.setColor(Color.parseColor("#AA000000"));
+            shbg.setCornerRadius(dp(10));
+            seekHint.setBackground(shbg);
+            seekHint.setPadding(dp(14), dp(6), dp(14), dp(6));
+            seekHint.setVisibility(View.GONE);
+            FrameLayout.LayoutParams shlp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+            shlp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            shlp.topMargin = dp(18);
+            chrome.addView(seekHint, shlp);
+
+            final float[] downX = new float[] { 0 };
+            final float[] downY = new float[] { 0 };
+            final int[] basePos = new int[] { 0 };
+            final boolean[] swSeek = new boolean[] { false };
+            final int[] targetPos = new int[] { 0 };
+
+            // 手势：左右滑 = 调进度，长按 = 4 倍速，轻点 = 显示/隐藏控制条
+            final Handler lpHandler = new Handler(Looper.getMainLooper());
+            final Runnable longPress = new Runnable() {
+                public void run() {
+                    try {
+                        longFired[0] = true;
+                        applySpeed(p.mp, 4f);
+                    } catch (Throwable e) { }
+                }
+            };
+            chrome.setOnTouchListener(new View.OnTouchListener() {
+                public boolean onTouch(View v, MotionEvent e) {
+                    int action = e.getActionMasked();
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        longFired[0] = false;
+                        swSeek[0] = false;
+                        downX[0] = e.getX();
+                        downY[0] = e.getY();
+                        basePos[0] = p.getCurrentPosition();
+                        lpHandler.postDelayed(longPress, 350);
+                        return true;
+                    } else if (action == MotionEvent.ACTION_MOVE) {
+                        float dx = e.getX() - downX[0];
+                        float dy = e.getY() - downY[0];
+                        if (!swSeek[0] && !longFired[0]
+                                && Math.abs(dx) > dp(24) && Math.abs(dx) > Math.abs(dy)) {
+                            swSeek[0] = true;
+                            lpHandler.removeCallbacks(longPress);
+                            applySpeed(p.mp, playSpeed);
+                        }
+                        if (swSeek[0]) {
+                            int dur = Math.max(1, p.getDuration());
+                            int span = Math.min(dur, 300000);
+                            int delta = (int) (dx / (float) Math.max(1, chrome.getWidth()) * span);
+                            int t = basePos[0] + delta;
+                            if (t < 0) t = 0;
+                            if (t > dur) t = dur;
+                            targetPos[0] = t;
+                            seekHint.setText(fmtTime(t) + " / " + fmtTime(dur));
+                            seekHint.setVisibility(View.VISIBLE);
+                            seek.setMax(dur);
+                            seek.setProgress(t);
+                            timeTv.setText(fmtTime(t) + " / " + fmtTime(dur));
+                        }
+                        return true;
+                    } else if (action == MotionEvent.ACTION_UP) {
+                        lpHandler.removeCallbacks(longPress);
+                        if (swSeek[0]) {
+                            swSeek[0] = false;
+                            seekHint.setVisibility(View.GONE);
+                            final boolean wasPlaying = p.isPlaying();
+                            p.seekTo(targetPos[0]);
+                            if (wasPlaying) {
+                                new Handler().postDelayed(new Runnable() {
+                                    public void run() { p.start(); }
+                                }, 150);
+                            }
+                            return true;
+                        }
+                        if (longFired[0]) {
+                            longFired[0] = false;
+                            applySpeed(p.mp, playSpeed);   // 松手恢复原倍速
+                        } else {
+                            shown[0] = !shown[0];          // 轻点切换控制条
+                            applyVis.run();
+                        }
+                        return true;
+                    } else if (action == MotionEvent.ACTION_CANCEL) {
+                        lpHandler.removeCallbacks(longPress);
+                        if (swSeek[0]) {
+                            swSeek[0] = false;
+                            seekHint.setVisibility(View.GONE);
+                        }
+                        if (longFired[0]) {
+                            longFired[0] = false;
+                            applySpeed(p.mp, playSpeed);
+                        }
+                        return true;
                     }
-                    vv.start();
+                    return true;
                 }
             });
-            vv.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                public boolean onError(MediaPlayer mp, int what, int extra) {
-                    toast("播放器报错 " + what + "/" + extra);
-                    return true;
+
+            final boolean[] barSeek = new boolean[] { false };
+            seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) { }
+                public void onStartTrackingTouch(SeekBar sb) { barSeek[0] = true; }
+                public void onStopTrackingTouch(SeekBar sb) {
+                    barSeek[0] = false;
+                    final boolean wasPlaying = p.isPlaying();
+                    p.seekTo(sb.getProgress());
+                    if (wasPlaying) {
+                        new Handler().postDelayed(new Runnable() {
+                            public void run() { p.start(); }
+                        }, 150);
+                    }
+                }
+            });
+            playBtn.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) {
+                    if (p.isPlaying()) {
+                        p.pause();
+                    } else {
+                        if (p.completed) { p.seekTo(0); p.completed = false; }
+                        p.start();
+                    }
                 }
             });
 
             rotBtn.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View x) {
-                    rotated = !rotated;
-                    layoutVideo(vv, vs[0], vs[1], rotated);
-                    mc.show(0);
+                    try {
+                        boolean land = getResources().getConfiguration().orientation
+                                == Configuration.ORIENTATION_LANDSCAPE;
+                        if (prevOrientation == -100) {
+                            prevOrientation = getRequestedOrientation();
+                        }
+                        setRequestedOrientation(land
+                                ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                    } catch (Throwable e) { }
                 }
             });
             qBtn.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View x) {
-                    final int pos = vv.getCurrentPosition();
+                    final int pos = p.getCurrentPosition();
                     final String[] opts = new String[] { "Source", "540", "360" };
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("画质")
-                            .setItems(opts, new DialogInterface.OnClickListener() {
-                                public void onClick(DialogInterface dd, int w) {
-                                    switchQuality(vid, opts[w], pos, vv);
-                                }
-                            })
-                            .show();
+                    showChooser("画质", opts, new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface dd, int w) {
+                            switchQuality(vid, opts[w], pos, p);
+                        }
+                    });
+                }
+            });
+            spdBtn.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) {
+                    showChooser("播放速度", spdLabels, new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface dd, int w) {
+                            playSpeed = spdVals[w];
+                            spdBtn.setText(spdLabels[w]);
+                            applySpeed(p.mp, playSpeed);
+                        }
+                    });
                 }
             });
 
             final Handler poll = new Handler(Looper.getMainLooper());
             final Runnable tick = new Runnable() {
                 public void run() {
-                    boolean show = mc.isShowing();
-                    int vis = show ? View.VISIBLE : View.GONE;
-                    rotBtn.setVisibility(vis);
-                    qBtn.setVisibility(vis);
-                    poll.postDelayed(this, 300);
+                    try {
+                        int dur = p.getDuration();
+                        int cur = p.getCurrentPosition();
+                        if (dur > 0) {
+                            seek.setMax(dur);
+                            if (!barSeek[0] && !swSeek[0]) seek.setProgress(cur);
+                            timeTv.setText(fmtTime(cur) + " / " + fmtTime(dur));
+                        }
+                        playBtn.setText(p.isPlaying() ? "❚❚" : "▶");
+                        if (p.isPlaying()) {
+                            int cp = p.getCurrentPosition();
+                            if (cp == p.lastPos) {
+                                if (System.currentTimeMillis() - p.lastPosTime > 3500) {
+                                    p.lastPosTime = System.currentTimeMillis();
+                                    p.pause();
+                                    new Handler().postDelayed(new Runnable() {
+                                        public void run() { p.start(); }
+                                    }, 150);
+                                }
+                            } else {
+                                p.lastPos = cp;
+                                p.lastPosTime = System.currentTimeMillis();
+                            }
+                        }
+                    } catch (Throwable e) { }
+                    poll.postDelayed(this, 500);
                 }
             };
             poll.post(tick);
 
-            vv.setVideoURI(Uri.parse(url));
+            final TextView loading = new TextView(this);
+            loading.setText("加载中…");
+            loading.setTextColor(Color.WHITE);
+            loading.setTextSize(14);
+            FrameLayout.LayoutParams ldp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+            ldp.gravity = Gravity.CENTER;
+            chrome.addView(loading, ldp);
+            p.onOpen = new Runnable() {
+                public void run() {
+                    ui.post(new Runnable() {
+                        public void run() { loading.setVisibility(View.GONE); }
+                    });
+                }
+            };
+            if (url != null) loading.setVisibility(View.GONE);
+
+            tee.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                    if (url != null) {
+                        loading.setVisibility(View.GONE);
+                        p.open(url, 0);
+                    }
+                }
+                public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) { }
+                public boolean onSurfaceTextureDestroyed(SurfaceTexture st) { return true; }
+                public void onSurfaceTextureUpdated(SurfaceTexture st) { }
+            });
+
             d.setContentView(root);
             d.setOnDismissListener(new DialogInterface.OnDismissListener() {
                 public void onDismiss(DialogInterface di) {
                     poll.removeCallbacks(tick);
-                    try { vv.stopPlayback(); } catch (Throwable e) { }
+                    p.release();
+                    activeChrome = null;
+                    activeTee = null;
+                    activePlayer = null;
+                    openPlayer = null;
+                    if (prevOrientation != -100) {
+                        try { setRequestedOrientation(prevOrientation); } catch (Throwable e) { }
+                        prevOrientation = -100;
+                    }
                 }
             });
             d.show();
+            applyVis.run();
         } catch (Throwable e) {
             toast("放不起来：" + String.valueOf(e.getMessage()));
         }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        new Handler().postDelayed(new Runnable() {
+            public void run() {
+                try {
+                    if (activeChrome != null && activePlayer != null) {
+                        layoutVideo(activeChrome, activeTee, activePlayer.vw, activePlayer.vh, false);
+                    }
+                } catch (Throwable e) { }
+            }
+        }, 200);
     }
 
     // ---------- 本地转发 ----------
@@ -2720,6 +4032,213 @@ public class MainActivity extends Activity {
                 if (proxyPort == 0) return;
             }
         }
+    }
+
+    static class Stream {
+        String url;
+        File file;
+        long startOffset;
+        volatile long filled;
+        volatile long total = -1;
+        volatile boolean complete;
+        volatile boolean failed;
+        long lastUsed;
+        final Object lock = new Object();
+    }
+
+    private final Map<String, Stream> streams = new HashMap<String, Stream>();
+    private final Map<String, String> routeVid = new HashMap<String, String>();
+    private static final int STREAM_CACHE_MAX = 3;
+
+    private static String safeKey(String k) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < k.length() && i < 64; i++) {
+            char c = k.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '-' || c == '_') sb.append(c);
+        }
+        return sb.length() == 0 ? "x" : sb.toString();
+    }
+
+    private void evictStreams() {
+        while (streams.size() > STREAM_CACHE_MAX) {
+            String oldestKey = null;
+            long oldestTime = Long.MAX_VALUE;
+            for (Map.Entry<String, Stream> e : streams.entrySet()) {
+                if (e.getValue().lastUsed < oldestTime) {
+                    oldestTime = e.getValue().lastUsed;
+                    oldestKey = e.getKey();
+                }
+            }
+            if (oldestKey == null) break;
+            Stream old = streams.remove(oldestKey);
+            if (old != null) {
+                old.failed = true;
+                try { old.file.delete(); } catch (Throwable ex) { }
+            }
+        }
+    }
+
+    private void clearStreams() {
+        List<Stream> all;
+        synchronized (streams) {
+            all = new ArrayList<Stream>(streams.values());
+            streams.clear();
+        }
+        for (int i = 0; i < all.size(); i++) {
+            Stream st = all.get(i);
+            st.failed = true;
+            try { st.file.delete(); } catch (Throwable e) { }
+        }
+    }
+
+    private void startStream(final Stream st) {
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                int attempt = 0;
+                while (true) {
+                    try {
+                        long offset = st.startOffset + st.filled;
+                        Map<String, String> extra = null;
+                        if (offset > 0) {
+                            extra = new HashMap<String, String>();
+                            extra.put("Range", "bytes=" + offset + "-");
+                        }
+                        Http r = open(st.url, extra);
+                        if (st.total <= 0) {
+                            long tot = -1;
+                            if (r.code == 206) {
+                                String cr = r.header("content-range");
+                                if (cr != null) {
+                                    int sl = cr.lastIndexOf('/');
+                                    if (sl > 0) {
+                                        try { tot = Long.parseLong(cr.substring(sl + 1).trim()); } catch (Exception e) { }
+                                    }
+                                }
+                            } else {
+                                String cl = r.header("content-length");
+                                if (cl != null) {
+                                    try { tot = Long.parseLong(cl.trim()) + st.startOffset; } catch (Exception e) { }
+                                }
+                            }
+                            synchronized (st.lock) { st.total = tot; st.lock.notifyAll(); }
+                        }
+                        RandomAccessFile raf = new RandomAccessFile(st.file, "rw");
+                        raf.seek(st.filled);
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = r.body.read(buf)) > 0) {
+                            raf.write(buf, 0, n);
+                            synchronized (st.lock) { st.filled += n; st.lock.notifyAll(); }
+                        }
+                        raf.close();
+                        r.close();
+                        synchronized (st.lock) { st.complete = true; st.lock.notifyAll(); }
+                        return;
+                    } catch (Throwable e) {
+                        attempt++;
+                        synchronized (st.lock) { st.lock.notifyAll(); }
+                        if (attempt >= 4) {
+                            synchronized (st.lock) { st.failed = true; st.lock.notifyAll(); }
+                            return;
+                        }
+                        try { Thread.sleep(600L * attempt); } catch (Exception ie) { }
+                    }
+                }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void serveStream(OutputStream out, String token, String cacheKey, String upstream,
+                             String range, boolean headOnly) throws Exception {
+        long reqStart = 0;
+        if (range != null) {
+            String rg = range.toLowerCase().replace("bytes=", "").trim();
+            int dash = rg.indexOf('-');
+            if (dash > 0) {
+                try { reqStart = Long.parseLong(rg.substring(0, dash).trim()); } catch (Exception e) { reqStart = 0; }
+            }
+        }
+
+        Stream st;
+        synchronized (streams) {
+            st = streams.get(cacheKey);
+            boolean restart = st == null;
+            if (!restart) {
+                if (reqStart < st.startOffset) restart = true;
+                else if (!st.complete && reqStart > st.startOffset + st.filled) restart = true;
+            }
+            if (restart) {
+                if (st != null) {
+                    st.failed = true;
+                    try { st.file.delete(); } catch (Throwable e) { }
+                }
+                st = new Stream();
+                st.url = upstream;
+                st.file = new File(getCacheDir(), "stream_" + safeKey(cacheKey) + ".dat");
+                st.startOffset = reqStart;
+                st.lastUsed = System.currentTimeMillis();
+                synchronized (streams) {
+                    streams.put(cacheKey, st);
+                    evictStreams();
+                }
+                startStream(st);
+            }
+        }
+
+        long waited = 0;
+        while (waited < 6000) {
+            synchronized (st.lock) {
+                if (st.total > 0 || st.failed) break;
+            }
+            Thread.sleep(50);
+            waited += 50;
+        }
+        long total;
+        synchronized (st.lock) { total = st.total; st.lastUsed = System.currentTimeMillis(); }
+
+        long rel = reqStart - st.startOffset;
+        boolean partial = reqStart > 0;
+        StringBuilder head = new StringBuilder();
+        head.append("HTTP/1.1 ").append(partial ? "206 Partial Content" : "200 OK").append("\r\n");
+        head.append("Content-Type: video/mp4\r\n");
+        head.append("Accept-Ranges: bytes\r\n");
+        if (partial && total > 0) {
+            head.append("Content-Range: bytes ").append(reqStart).append("-")
+                    .append(total - 1).append("/").append(total).append("\r\n");
+        }
+        if (total > 0) {
+            head.append("Content-Length: ").append(Math.max(0, total - reqStart)).append("\r\n");
+        }
+        head.append("Connection: close\r\n\r\n");
+        out.write(head.toString().getBytes("UTF-8"));
+        out.flush();
+        if (headOnly) return;
+
+        RandomAccessFile raf = new RandomAccessFile(st.file, "r");
+        long pos = 0;
+        byte[] buf = new byte[65536];
+        while (true) {
+            synchronized (st.lock) {
+                while (st.filled <= pos && !st.complete && !st.failed) {
+                    try { st.lock.wait(500); } catch (Exception e) { }
+                }
+                if (st.filled <= pos) break;
+            }
+            int want = (int) Math.min(buf.length, st.filled - pos);
+            raf.seek(rel + pos);
+            int n = raf.read(buf, 0, want);
+            if (n <= 0) {
+                try { Thread.sleep(30); } catch (Exception e) { }
+                continue;
+            }
+            out.write(buf, 0, n);
+            out.flush();
+            pos += n;
+        }
+        raf.close();
     }
 
     private void serve(Socket c) {
@@ -2756,33 +4275,9 @@ public class MainActivity extends Activity {
                 return;
             }
 
-            Map<String, String> extra = null;
-            if (range != null && range.length() > 0) {
-                extra = new HashMap<String, String>();
-                extra.put("Range", range);
-            }
-            Http up = open(upstream, extra);
-            StringBuilder head = new StringBuilder();
-            head.append("HTTP/1.1 ").append(up.code == 206 ? "206 Partial Content" : "200 OK").append("\r\n");
-            head.append("Content-Type: video/mp4\r\n");
-            String cl = up.header("content-length");
-            if (cl != null) head.append("Content-Length: ").append(cl).append("\r\n");
-            String cr = up.header("content-range");
-            if (cr != null) head.append("Content-Range: ").append(cr).append("\r\n");
-            head.append("Accept-Ranges: bytes\r\n");
-            head.append("Connection: close\r\n\r\n");
-            out.write(head.toString().getBytes("UTF-8"));
-            out.flush();
-
-            if (!"HEAD".equalsIgnoreCase(method)) {
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = up.body.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                }
-                out.flush();
-            }
-            try { up.close(); } catch (Throwable e) { }
+            String vid = routeVid.get(token);
+            serveStream(out, token, vid == null ? token : vid, upstream, range,
+                    "HEAD".equalsIgnoreCase(method));
             try { c.close(); } catch (Throwable e) { }
         } catch (Throwable e) {
             try { c.close(); } catch (Throwable ex) { }
@@ -2790,11 +4285,22 @@ public class MainActivity extends Activity {
     }
 
     private void grab(String id) throws Exception {
+        final Job job = jobOf(id);
+        job.started = true;
+        job.paused = false;
+        job.abort = false;
+        refreshJobs();
         setStatus("取元数据…");
         JSONObject v = fetchMeta(id);
         String title = v.optString("title", id).trim();
+        job.title = title;
+        refreshJobs();
         String[] pick = pickDownload(v, dlQ);
-        if (pick == null) { setStatus("没解析到可下载格式"); return; }
+        if (pick == null) {
+            setStatus("没解析到可下载格式");
+            finishJob(id);
+            return;
+        }
         String dl = pick[0];
         String quality = pick[1];
         int best = 0;
@@ -2809,6 +4315,7 @@ public class MainActivity extends Activity {
         try { expected = v.getJSONObject("file").optLong("size", -1); } catch (Exception e) { }
         if (dest.exists() && expected > 0 && dest.length() == expected) {
             setStatus("已经有了：" + dest.getName());
+            finishJob(id);
             return;
         }
 
@@ -2844,6 +4351,10 @@ public class MainActivity extends Activity {
                 + (have > 0 ? ("（已有 " + (have / 1048576) + " MB）") : ""));
         notifyProgress(dest.getName(), (int) (have * 100 / (total > 0 ? total : have + 1)));
 
+        job.total = total;
+        job.done = have;
+        job.lastMs = System.currentTimeMillis();
+        job.lastBytes = have;
         FileOutputStream fos = new FileOutputStream(part, have > 0);
         InputStream in = r.body;
         byte[] buf = new byte[131072];
@@ -2852,13 +4363,20 @@ public class MainActivity extends Activity {
         int n;
         try {
             while ((n = in.read(buf)) > 0) {
+                if (job.abort) throw new Exception("PAUSED");
                 fos.write(buf, 0, n);
                 done += n;
+                job.done = done;
+                long nowMs = System.currentTimeMillis();
+                if (nowMs - job.lastMs >= 500) {
+                    job.speed = (done - job.lastBytes) * 1000L / Math.max(1L, nowMs - job.lastMs);
+                    job.lastMs = nowMs;
+                    job.lastBytes = done;
+                }
                 if (total > 0) {
                     int pct = (int) (done * 100 / total);
                     if (pct != lastPct) {
                         lastPct = pct;
-                        setBar(pct);
                         notifyProgress(dest.getName(), pct);
                     }
                 }
@@ -2878,6 +4396,7 @@ public class MainActivity extends Activity {
         setBar(100);
         setStatus("已存好：" + dest.getAbsolutePath() + "\n" + (done / 1048576) + " MB");
         notifyDone(dest.getName());
+        finishJob(id);
         refreshList();
     }
 
