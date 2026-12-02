@@ -1,0 +1,1165 @@
+package com.eni.iwara;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.MediaController;
+import android.widget.VideoView;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+
+public class MainActivity extends Activity {
+
+    private static final String[] BUILTIN_IPS = {
+            "104.20.28.232", "172.66.170.170", "104.16.132.229", "104.17.1.1",
+            "104.26.0.1", "162.159.0.1", "104.21.1.1"
+    };
+    // Cloudflare 除了 443，还接受这些 HTTPS 端口
+    private static final int[] PORTS = { 443, 8443, 2053 };
+    private static volatile String[] CF_IPS = BUILTIN_IPS;
+    private static volatile String dnsSource = "内置";
+    private static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    private static final String SALT = "mSvL05GfEmeEmsEYfGCnVpEjYgTJraJN";
+    private static final String AUTHORITY = "com.eni.iwara.files";
+    private static final Pattern ID_IN_URL = Pattern.compile("iwara\\.tv/video/([A-Za-z0-9]+)");
+    private static final Pattern BARE_ID = Pattern.compile("^[A-Za-z0-9]{12,16}$");
+
+    private EditText input;
+    private Button pasteBtn, dlBtn, onlineBtn, folderBtn, dlSeg, stSeg;
+    private ProgressBar bar;
+    private TextView status, emptyView;
+    private ListView list;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final List<File> files = new ArrayList<File>();
+    private final Map<String, Bitmap> thumbs = new HashMap<String, Bitmap>();
+    private String[] names = new String[0];
+    private String[] subs = new String[0];
+    private RowAdapter adapter;
+    private volatile boolean busy = false;
+    private volatile ServerSocket proxy = null;
+    private volatile int proxyPort = 0;
+    private final Map<String, String> routes = new java.util.concurrent.ConcurrentHashMap<String, String>();
+    private boolean askedStorage = false;
+    private android.content.SharedPreferences prefs;
+    private String dlQ = "Source";
+    private String stQ = "540";
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(20), dp(16), dp(8));
+        root.setBackgroundColor(Color.parseColor("#F7F5F2"));
+
+        TextView title = new TextView(this);
+        title.setText("Iwara 扒片");
+        title.setTextSize(22);
+        title.setTextColor(Color.parseColor("#1F1D1B"));
+        root.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("粘贴链接直接下，下面能看到已扒的片");
+        sub.setTextSize(12);
+        sub.setTextColor(Color.parseColor("#7A736C"));
+        sub.setPadding(0, dp(3), 0, dp(10));
+        root.addView(sub);
+
+        input = new EditText(this);
+        input.setHint("https://www.iwara.tv/video/…");
+        input.setTextSize(14);
+        input.setMinLines(2);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setBackgroundColor(Color.WHITE);
+        input.setPadding(dp(12), dp(8), dp(12), dp(8));
+        root.addView(input);
+
+        LinearLayout rowBtns = new LinearLayout(this);
+        rowBtns.setOrientation(LinearLayout.HORIZONTAL);
+        rowBtns.setPadding(0, dp(8), 0, dp(8));
+
+        pasteBtn = new Button(this);
+        pasteBtn.setText("粘贴");
+        rowBtns.addView(pasteBtn, new LinearLayout.LayoutParams(0, dp(44), 1f));
+
+        dlBtn = new Button(this);
+        dlSeg = new Button(this);
+        rowBtns.addView(splitButton(dlBtn, "开始扒", dlSeg, LinearLayout.LayoutParams.WRAP_CONTENT),
+                new LinearLayout.LayoutParams(0, dp(44), 1f));
+
+        onlineBtn = new Button(this);
+        stSeg = new Button(this);
+        rowBtns.addView(splitButton(onlineBtn, "在线看", stSeg, LinearLayout.LayoutParams.WRAP_CONTENT),
+                new LinearLayout.LayoutParams(0, dp(44), 1f));
+        root.addView(rowBtns);
+
+        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setProgress(0);
+        root.addView(bar);
+
+        status = new TextView(this);
+        status.setTextSize(12);
+        status.setTextColor(Color.parseColor("#3B3733"));
+        status.setPadding(0, dp(6), 0, dp(4));
+        status.setText("待机");
+        root.addView(status);
+
+        LinearLayout listHead = new LinearLayout(this);
+        listHead.setOrientation(LinearLayout.HORIZONTAL);
+        listHead.setGravity(Gravity.CENTER_VERTICAL);
+        listHead.setPadding(0, dp(10), 0, dp(4));
+
+        TextView listTitle = new TextView(this);
+        listTitle.setText("已下载");
+        listTitle.setTextSize(14);
+        listTitle.setTextColor(Color.parseColor("#1F1D1B"));
+        listHead.addView(listTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        folderBtn = new Button(this);
+        folderBtn.setText("打开文件夹");
+        listHead.addView(folderBtn);
+        root.addView(listHead);
+
+        adapter = new RowAdapter();
+        list = new ListView(this);
+        list.setAdapter(adapter);
+        list.setDividerHeight(1);
+        root.addView(list, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        emptyView = new TextView(this);
+        emptyView.setText("还没有下载，上面贴个链接试试");
+        emptyView.setTextSize(12);
+        emptyView.setTextColor(Color.parseColor("#9A938C"));
+        emptyView.setGravity(Gravity.CENTER);
+        emptyView.setPadding(0, dp(24), 0, 0);
+        root.addView(emptyView);
+
+        setContentView(root);
+
+        pasteBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { pasteFromClipboard(); }
+        });
+        dlBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { start(); }
+        });
+        onlineBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { startOnline(); }
+        });
+        dlSeg.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { qualityDialog(true); }
+        });
+        stSeg.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { qualityDialog(false); }
+        });
+        folderBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openFolder(outDir()); }
+        });
+        list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
+                if (pos >= 0 && pos < files.size()) play(files.get(pos));
+            }
+        });
+        list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            public boolean onItemLongClick(AdapterView<?> p, View v, int pos, long id) {
+                if (pos >= 0 && pos < files.size()) rowMenu(files.get(pos));
+                return true;
+            }
+        });
+
+        prefs = getSharedPreferences("cfg", MODE_PRIVATE);
+        dlQ = prefs.getString("dlQ", "Source");
+        stQ = prefs.getString("stQ", "540");
+        setLabels();
+        prefillFromClipboard();
+        resolveCloudflareAsync();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshList();
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    // ---------- 剪贴板 ----------
+
+    private String clipboardText() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) return null;
+            ClipData cd = cm.getPrimaryClip();
+            if (cd == null || cd.getItemCount() == 0) return null;
+            CharSequence t = cd.getItemAt(0).coerceToText(this);
+            return t == null ? null : t.toString();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private void pasteFromClipboard() {
+        String t = clipboardText();
+        if (t == null || t.trim().length() == 0) { toast("剪贴板里没有文字"); return; }
+        input.setText(t.trim());
+    }
+
+    private void prefillFromClipboard() {
+        String t = clipboardText();
+        if (t != null && parseId(t) != null) input.setText(t.trim());
+    }
+
+    private String parseId(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        Matcher m = ID_IN_URL.matcher(s);
+        if (m.find()) return m.group(1);
+        if (BARE_ID.matcher(s).find()) return s;
+        return null;
+    }
+
+    // ---------- UI 小工具 ----------
+
+    private void toast(final String msg) {
+        ui.post(new Runnable() {
+            public void run() { Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show(); }
+        });
+    }
+
+    private void setStatus(final String msg) {
+        ui.post(new Runnable() {
+            public void run() { status.setText(msg); }
+        });
+    }
+
+    private void setBar(final int pct) {
+        ui.post(new Runnable() {
+            public void run() { bar.setProgress(pct * 10); }
+        });
+    }
+
+    // ---------- 文件列表 ----------
+
+    private void refreshList() {
+        File dir = outDir();
+        File[] all = dir != null ? dir.listFiles() : null;
+        final List<File> found = new ArrayList<File>();
+        if (all != null) {
+            for (int i = 0; i < all.length; i++) {
+                File f = all[i];
+                if (!f.isFile()) continue;
+                String n = f.getName().toLowerCase();
+                if (!(n.endsWith(".mp4") || n.endsWith(".webm") || n.endsWith(".mov") || n.endsWith(".mkv")))
+                    continue;
+                found.add(f);
+            }
+        }
+        final List<File> ordered = new ArrayList<File>(found);
+        java.util.Collections.sort(ordered, new java.util.Comparator<File>() {
+            public int compare(File a, File b) { return Long.compare(b.lastModified(), a.lastModified()); }
+        });
+
+        final String[] names = new String[ordered.size()];
+        final String[] subs = new String[ordered.size()];
+        SimpleDateFormat df = new SimpleDateFormat("MM-dd HH:mm");
+        for (int i = 0; i < ordered.size(); i++) {
+            File f = ordered.get(i);
+            names[i] = f.getName();
+            subs[i] = (f.length() / 1048576) + " MB · " + df.format(new Date(f.lastModified()));
+        }
+
+        ui.post(new Runnable() {
+            public void run() {
+                files.clear();
+                files.addAll(ordered);
+                MainActivity.this.names = names;
+                MainActivity.this.subs = subs;
+                adapter.notifyDataSetChanged();
+                boolean has = !files.isEmpty();
+                list.setVisibility(has ? View.VISIBLE : View.GONE);
+                emptyView.setVisibility(has ? View.GONE : View.VISIBLE);
+            }
+        });
+        loadThumbs();
+    }
+
+    // ---------- 封面 ----------
+
+    private void loadThumbs() {
+        final File[] snapshot = files.toArray(new File[0]);
+        new Thread(new Runnable() {
+            public void run() {
+                for (int i = 0; i < snapshot.length; i++) {
+                    final File f = snapshot[i];
+                    final String key = f.getAbsolutePath();
+                    if (thumbs.containsKey(key)) continue;
+                    final Bitmap bm = loadThumb(f);
+                    if (bm == null) continue;
+                    synchronized (thumbs) { thumbs.put(key, bm); }
+                    ui.post(new Runnable() {
+                        public void run() { adapter.notifyDataSetChanged(); }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private Bitmap loadThumb(File f) {
+        try {
+            File cacheDir = new File(getCacheDir(), "thumbs");
+            cacheDir.mkdirs();
+            File cache = new File(cacheDir, f.getName() + "." + f.length() + ".jpg");
+            if (cache.exists()) {
+                Bitmap cached = BitmapFactory.decodeFile(cache.getAbsolutePath());
+                if (cached != null) return cached;
+            }
+            MediaMetadataRetriever r = new MediaMetadataRetriever();
+            r.setDataSource(f.getAbsolutePath());
+            Bitmap full = r.getFrameAtTime(2000000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (full == null) full = r.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            r.release();
+            if (full == null) return null;
+            int w = 192;
+            int h = Math.max(1, full.getHeight() * w / full.getWidth());
+            Bitmap small = Bitmap.createScaledBitmap(full, w, h, true);
+            try {
+                FileOutputStream fo = new FileOutputStream(cache);
+                small.compress(Bitmap.CompressFormat.JPEG, 80, fo);
+                fo.close();
+            } catch (Throwable e) { }
+            return small;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private class RowAdapter extends BaseAdapter {
+        public int getCount() { return files.size(); }
+        public Object getItem(int i) { return files.get(i); }
+        public long getItemId(int i) { return i; }
+
+        public View getView(int pos, View convert, ViewGroup parent) {
+            LinearLayout row;
+            ImageView img;
+            TextView t1, t2;
+            if (convert == null) {
+                row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(4), dp(6), dp(4), dp(6));
+
+                img = new ImageView(MainActivity.this);
+                img.setLayoutParams(new LinearLayout.LayoutParams(dp(66), dp(38)));
+                img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                img.setBackgroundColor(Color.parseColor("#D8D2CB"));
+                row.addView(img);
+
+                LinearLayout col = new LinearLayout(MainActivity.this);
+                col.setOrientation(LinearLayout.VERTICAL);
+                col.setPadding(dp(10), 0, 0, 0);
+
+                t1 = new TextView(MainActivity.this);
+                t1.setTextSize(13);
+                t1.setTextColor(Color.parseColor("#1F1D1B"));
+                t1.setMaxLines(1);
+                t1.setEllipsize(TextUtils.TruncateAt.END);
+                col.addView(t1);
+
+                t2 = new TextView(MainActivity.this);
+                t2.setTextSize(11);
+                t2.setTextColor(Color.parseColor("#7A736C"));
+                t2.setMaxLines(1);
+                col.addView(t2);
+
+                row.addView(col, new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                row.setTag(new Object[] { img, t1, t2 });
+            } else {
+                row = (LinearLayout) convert;
+                Object[] tags = (Object[]) row.getTag();
+                img = (ImageView) tags[0];
+                t1 = (TextView) tags[1];
+                t2 = (TextView) tags[2];
+            }
+
+            File f = files.get(pos);
+            t1.setText(pos < names.length ? names[pos] : f.getName());
+            t2.setText(pos < subs.length ? subs[pos] : "");
+            Bitmap bm = thumbs.get(f.getAbsolutePath());
+            if (bm != null) img.setImageBitmap(bm);
+            else img.setImageDrawable(null);
+            return row;
+        }
+    }
+
+    // ---------- 打开 / 播放 ----------
+
+    private File outDir() {
+        try {
+            File dir = new File(Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS), "DSH-Go");
+            if (dir.exists() || dir.mkdirs()) {
+                File probe = new File(dir, ".write-test");
+                FileOutputStream pf = new FileOutputStream(probe);
+                pf.write(1);
+                pf.close();
+                probe.delete();
+                return dir;
+            }
+        } catch (Throwable e) { }
+        File app = new File(getExternalFilesDir(null), "DSH-Go");
+        app.mkdirs();
+        return app;
+    }
+
+    private Uri contentUri(File f) {
+        return Uri.parse("content://" + AUTHORITY + Uri.encode(f.getAbsolutePath(), "/"));
+    }
+
+    private void play(File f) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(contentUri(f), mimeOf(f));
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable e) {
+            toast("没有能播这个的播放器");
+        }
+    }
+
+    private String mimeOf(File f) {
+        String n = f.getName().toLowerCase();
+        if (n.endsWith(".webm")) return "video/webm";
+        if (n.endsWith(".mkv")) return "video/x-matroska";
+        if (n.endsWith(".mov")) return "video/quicktime";
+        return "video/mp4";
+    }
+
+    private void openFolder(File dir) {
+        String root = Environment.getExternalStorageDirectory().getAbsolutePath();
+        String full = dir.getAbsolutePath();
+        String rel = full.startsWith(root) ? full.substring(root.length()) : full;
+        while (rel.startsWith("/")) rel = rel.substring(1);
+        try {
+            Uri u = Uri.parse("content://com.android.externalstorage.documents/document/"
+                    + Uri.encode("primary:" + rel));
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(u, "vnd.android.document/directory");
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return;
+        } catch (Throwable e) { }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(Uri.parse("content://com.android.externalstorage.documents/root/primary"),
+                    "vnd.android.document/root");
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return;
+        } catch (Throwable e2) { }
+        toast("没找到文件管理器，目录是 " + full);
+    }
+
+    private void rowMenu(final File f) {
+        final String[] items = new String[] { "播放", "打开所在文件夹", "复制路径", "删除文件" };
+        new AlertDialog.Builder(this)
+                .setTitle(f.getName())
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int which) {
+                        if (which == 0) play(f);
+                        else if (which == 1) openFolder(outDir());
+                        else if (which == 2) {
+                            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                            cm.setPrimaryClip(ClipData.newPlainText("path", f.getAbsolutePath()));
+                            toast("路径已复制");
+                        } else {
+                            if (f.delete()) { toast("删掉了"); refreshList(); }
+                            else toast("删不掉");
+                        }
+                    }
+                })
+                .show();
+    }
+
+    // ---------- 下载 ----------
+
+    private void start() {
+        if (busy) { toast("还在扒，等等"); return; }
+        final String id = parseId(input.getText().toString());
+        if (id == null) { toast("没找到 iwara 链接"); return; }
+        if (!askedStorage && Build.VERSION.SDK_INT <= 32
+                && checkSelfPermission("android.permission.WRITE_EXTERNAL_STORAGE")
+                != PackageManager.PERMISSION_GRANTED) {
+            askedStorage = true;
+            requestPermissions(new String[] { "android.permission.WRITE_EXTERNAL_STORAGE" }, 1);
+            return;
+        }
+        askedStorage = true;
+        busy = true;
+        dlBtn.setEnabled(false);
+        setBar(0);
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    grab(id);
+                } catch (Throwable e) {
+                    final String m = String.valueOf(e.getMessage());
+                    setStatus("扒失败：" + (m.length() > 120 ? m.substring(0, 120) : m));
+                } finally {
+                    busy = false;
+                    ui.post(new Runnable() {
+                        public void run() { dlBtn.setEnabled(true); }
+                    });
+                    refreshList();
+                }
+            }
+        }).start();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code == 1) start();
+    }
+
+    private LinearLayout splitButton(Button main, String mainText, Button seg, int segWidth) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setBackgroundColor(Color.TRANSPARENT);
+
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.HORIZONTAL);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.parseColor("#DFDBD5"));
+        bg.setCornerRadius(dp(10));
+        inner.setBackground(bg);
+        box.addView(inner, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+
+        styleFlat(main, mainText, 14);
+        inner.addView(main, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        View div = new View(this);
+        div.setBackgroundColor(Color.parseColor("#B4ADA5"));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(1), dp(24));
+        dlp.gravity = Gravity.CENTER_VERTICAL;
+        inner.addView(div, dlp);
+
+        styleFlat(seg, "", 12);
+        inner.addView(seg, new LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.MATCH_PARENT));
+        return box;
+    }
+
+    private void styleFlat(Button b, String text, int sp) {
+        b.setText(text);
+        b.setTextSize(sp);
+        b.setTextColor(Color.parseColor("#1F1D1B"));
+        b.setAllCaps(false);
+        b.setBackgroundColor(Color.TRANSPARENT);
+        b.setPadding(0, 0, 0, 0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+    }
+
+    private void setLabels() {
+        if (dlSeg != null) dlSeg.setText(("Source".equals(dlQ) ? "原画" : dlQ) + " ▾");
+        if (stSeg != null) stSeg.setText(("Source".equals(stQ) ? "原画" : stQ) + " ▾");
+    }
+
+    private void qualityDialog(final boolean forDownload) {
+        final String[] values = forDownload
+                ? new String[] { "Source", "540", "360" }
+                : new String[] { "540", "360", "Source" };
+        final String[] labels = forDownload
+                ? new String[] { "Source（原画，默认）", "540", "360（最省流）" }
+                : new String[] { "540（默认）", "360（最省流）", "Source（原画）" };
+        new AlertDialog.Builder(this)
+                .setTitle(forDownload ? "下载画质" : "在线画质")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int i) {
+                        if (forDownload) { dlQ = values[i]; prefs.edit().putString("dlQ", dlQ).apply(); }
+                        else { stQ = values[i]; prefs.edit().putString("stQ", stQ).apply(); }
+                        setLabels();
+                        toast("已设为 " + ("Source".equals(values[i]) ? "原画" : values[i]));
+                    }
+                })
+                .show();
+    }
+
+    // ---------- 元数据 / 选档 ----------
+
+    private JSONObject fetchMeta(String id) throws Exception {
+        JSONObject v = new JSONObject(httpText("https://api.iwara.tv/video/" + id, null));
+        if (v.has("message") && v.optString("message").length() > 0) {
+            throw new Exception("Iwara 说：" + v.optString("message"));
+        }
+        return v;
+    }
+
+    private static int rankOf(String name) {
+        String n = name == null ? "" : name.toLowerCase();
+        if ("source".equals(n)) return 100;
+        if ("720".equals(n)) return 70;
+        if ("540".equals(n)) return 50;
+        if ("360".equals(n)) return 30;
+        if ("preview".equals(n)) return 10;
+        return 0;
+    }
+
+    // 返回 { 直链, 画质名 }，没有可播的返回 null
+    private String[] pickDownload(JSONObject v, String mode) throws Exception {
+        String fileUrl = v.optString("fileUrl", "");
+        if (fileUrl.length() == 0) return null;
+        String uuid = fileUrl;
+        int slash = fileUrl.lastIndexOf('/');
+        if (slash >= 0) uuid = fileUrl.substring(slash + 1);
+        int qm = uuid.indexOf('?');
+        if (qm >= 0) uuid = uuid.substring(0, qm);
+        String expires = "";
+        Matcher em = Pattern.compile("expires=([0-9]+)").matcher(fileUrl);
+        if (em.find()) expires = em.group(1);
+
+        Map<String, String> h = new HashMap<String, String>();
+        h.put("X-Version", sha1(uuid + "_" + expires + "_" + SALT));
+        JSONArray arr = new JSONArray(httpText(fileUrl, h));
+
+        int want = rankOf(mode);
+        JSONObject pick = null;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject f = arr.getJSONObject(i);
+            if (f.optString("name", "").equalsIgnoreCase(mode)) { pick = f; break; }
+        }
+        int best = -1;
+        if (pick == null) {
+            // 向下退一档：选不超过所选档次里最接近的
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject f = arr.getJSONObject(i);
+                int q = rankOf(f.optString("name", ""));
+                if (q <= want && q > best) { best = q; pick = f; }
+            }
+        }
+        if (pick == null) {
+            // 全都没有更低的，就取最高
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject f = arr.getJSONObject(i);
+                int q = rankOf(f.optString("name", ""));
+                if (q > best) { best = q; pick = f; }
+            }
+        }
+        if (pick == null) return null;
+        best = rankOf(pick.optString("name", ""));
+        JSONObject src = pick.getJSONObject("src");
+        String dl = src.optString("download", "");
+        if (dl.length() == 0) dl = src.optString("view", "");
+        if (dl.startsWith("//")) dl = "https:" + dl;
+        return new String[] { dl, pick.optString("name", ""), String.valueOf(best) };
+    }
+
+    // ---------- 在线看 ----------
+
+    private void startOnline() {
+        final String id = parseId(input.getText().toString());
+        if (id == null) { toast("没找到 iwara 链接"); return; }
+        setStatus("解析在线地址…");
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    JSONObject v = fetchMeta(id);
+                    String title = v.optString("title", id).trim();
+                    String[] pick = pickDownload(v, stQ);
+                    if (pick == null) { setStatus("没有可播放的格式"); return; }
+                    int p = ensureProxy();
+                    String token = "t" + System.currentTimeMillis();
+                    routes.put(token, pick[0]);
+                    final String local = "http://127.0.0.1:" + p + "/" + token + ".mp4";
+                    setStatus("在线播放：" + title + "（" + pick[1] + "）");
+                    ui.post(new Runnable() {
+                        public void run() { showPlayer(local); }
+                    });
+                } catch (Throwable e) {
+                    setStatus("在线解析失败：" + String.valueOf(e.getMessage()));
+                }
+            }
+        }).start();
+    }
+
+    private void showPlayer(String url) {
+        try {
+            final Dialog d = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            final VideoView vv = new VideoView(this);
+            MediaController mc = new MediaController(this);
+            mc.setAnchorView(vv);
+            vv.setMediaController(mc);
+            vv.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                public void onPrepared(MediaPlayer mp) { vv.start(); }
+            });
+            vv.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                public boolean onError(MediaPlayer mp, int what, int extra) {
+                    toast("播放器报错 " + what + "/" + extra);
+                    return true;
+                }
+            });
+            vv.setVideoURI(Uri.parse(url));
+            d.setContentView(vv);
+            d.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                public void onDismiss(DialogInterface di) {
+                    try { vv.stopPlayback(); } catch (Throwable e) { }
+                }
+            });
+            d.show();
+        } catch (Throwable e) {
+            toast("放不起来：" + String.valueOf(e.getMessage()));
+        }
+    }
+
+    // ---------- 本地转发 ----------
+
+    private int ensureProxy() throws IOException {
+        if (proxyPort > 0) return proxyPort;
+        ServerSocket ss = new ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"));
+        proxy = ss;
+        proxyPort = ss.getLocalPort();
+        Thread t = new Thread(new Runnable() {
+            public void run() { acceptLoop(proxy); }
+        });
+        t.setDaemon(true);
+        t.start();
+        return proxyPort;
+    }
+
+    private void acceptLoop(ServerSocket ss) {
+        while (true) {
+            try {
+                final Socket c = ss.accept();
+                Thread t = new Thread(new Runnable() {
+                    public void run() { serve(c); }
+                });
+                t.setDaemon(true);
+                t.start();
+            } catch (Throwable e) {
+                try { Thread.sleep(200); } catch (Exception ex) { }
+                if (proxyPort == 0) return;
+            }
+        }
+    }
+
+    private void serve(Socket c) {
+        try {
+            c.setSoTimeout(30000);
+            BufferedInputStream in = new BufferedInputStream(c.getInputStream(), 8192);
+            OutputStream out = c.getOutputStream();
+            String reqLine = readLine(in);
+            if (reqLine == null) { c.close(); return; }
+            String[] parts = reqLine.split(" ");
+            String method = parts.length > 0 ? parts[0] : "GET";
+            String path = parts.length > 1 ? parts[1] : "/";
+            String range = null;
+            String line;
+            while ((line = readLine(in)) != null && line.length() > 0) {
+                int idx = line.indexOf(':');
+                if (idx > 0) {
+                    String k = line.substring(0, idx).trim().toLowerCase();
+                    if (k.equals("range")) range = line.substring(idx + 1).trim();
+                }
+            }
+            String token = path;
+            int q = token.indexOf('?');
+            if (q >= 0) token = token.substring(0, q);
+            if (token.startsWith("/")) token = token.substring(1);
+            int dot = token.indexOf('.');
+            if (dot >= 0) token = token.substring(0, dot);
+
+            String upstream = routes.get(token);
+            if (upstream == null) {
+                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes("UTF-8"));
+                out.flush();
+                c.close();
+                return;
+            }
+
+            Map<String, String> extra = null;
+            if (range != null && range.length() > 0) {
+                extra = new HashMap<String, String>();
+                extra.put("Range", range);
+            }
+            Http up = open(upstream, extra);
+            StringBuilder head = new StringBuilder();
+            head.append("HTTP/1.1 ").append(up.code == 206 ? "206 Partial Content" : "200 OK").append("\r\n");
+            head.append("Content-Type: video/mp4\r\n");
+            String cl = up.header("content-length");
+            if (cl != null) head.append("Content-Length: ").append(cl).append("\r\n");
+            String cr = up.header("content-range");
+            if (cr != null) head.append("Content-Range: ").append(cr).append("\r\n");
+            head.append("Accept-Ranges: bytes\r\n");
+            head.append("Connection: close\r\n\r\n");
+            out.write(head.toString().getBytes("UTF-8"));
+            out.flush();
+
+            if (!"HEAD".equalsIgnoreCase(method)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = up.body.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+                out.flush();
+            }
+            try { up.close(); } catch (Throwable e) { }
+            try { c.close(); } catch (Throwable e) { }
+        } catch (Throwable e) {
+            try { c.close(); } catch (Throwable ex) { }
+        }
+    }
+
+    private void grab(String id) throws Exception {
+        setStatus("取元数据…");
+        JSONObject v = fetchMeta(id);
+        String title = v.optString("title", id).trim();
+        setStatus("解析画质…");
+        String[] pick = pickDownload(v, dlQ);
+        if (pick == null) { setStatus("没解析到可下载格式"); return; }
+        String dl = pick[0];
+        String quality = pick[1];
+        int best = 0;
+        try { best = Integer.parseInt(pick[2]); } catch (Exception e) { }
+        if (best == 0) best = rankOf(quality);
+
+        File dir = outDir();
+        File dest = new File(dir, safe(title) + ".mp4");
+        setStatus("下载 " + quality + " → " + dest.getName());
+
+        Http r = open(dl, null);
+        long total = -1;
+        String cl = r.header("content-length");
+        if (cl != null) { try { total = Long.parseLong(cl.trim()); } catch (Exception e) { total = -1; } }
+        if (total <= 0) {
+            try {
+                long sz = v.getJSONObject("file").optLong("size", -1);
+                if (sz > 0 && best >= 100) total = sz;
+            } catch (Exception e) { }
+        }
+        FileOutputStream fos = new FileOutputStream(dest);
+        InputStream in = r.body;
+        byte[] buf = new byte[131072];
+        long done = 0;
+        int lastPct = -1;
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            fos.write(buf, 0, n);
+            done += n;
+            if (total > 0) {
+                int pct = (int) (done * 100 / total);
+                if (pct != lastPct) { lastPct = pct; setBar(pct); }
+            }
+        }
+        fos.flush();
+        fos.close();
+        r.close();
+        setBar(100);
+        setStatus("已存好：" + dest.getAbsolutePath() + "\n" + (done / 1048576) + " MB");
+        toast("扒完了");
+        refreshList();
+    }
+
+    private static String safe(String name) {
+        String s = name.replaceAll("[\\\\/:*?\"<>|\\r\\n\\t]", "_");
+        s = s.replaceAll("\\s+", " ").trim();
+        if (s.length() > 140) s = s.substring(0, 140);
+        return s;
+    }
+
+    private static String sha1(String s) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-1");
+        byte[] d = md.digest(s.getBytes("UTF-8"));
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < d.length; i++) sb.append(String.format("%02x", d[i]));
+        return sb.toString();
+    }
+
+    // ---------- 裸 HTTPS ----------
+
+    static class Http {
+        int code;
+        Map<String, String> headers = new HashMap<String, String>();
+        InputStream body;
+        SSLSocket sock;
+        String header(String k) { return headers.get(k.toLowerCase()); }
+        void close() {
+            try { if (body != null) body.close(); } catch (Exception e) { }
+            try { if (sock != null) sock.close(); } catch (Exception e) { }
+        }
+    }
+
+    // 启动时用 DoH 拿真实 IP，失败就用内置的两个兜底
+    private void resolveCloudflareAsync() {
+        new Thread(new Runnable() {
+            public void run() {
+                String[] providers = { "https://doh.pub/dns-query" };
+                String[] names = { "www.iwara.tv", "api.iwara.tv" };
+                List<String> found = new ArrayList<String>();
+                String via = "";
+                for (int p = 0; p < providers.length && found.isEmpty(); p++) {
+                    for (int n = 0; n < names.length; n++) {
+                        try {
+                            Map<String, String> hd = new HashMap<String, String>();
+                            hd.put("Accept", "application/dns-json");
+                            String body = httpText(providers[p] + "?name=" + names[n] + "&type=A", hd);
+                            Matcher m = Pattern.compile("\"data\":\"([0-9]{1,3}(?:\\.[0-9]{1,3}){3})\"").matcher(body);
+                            while (m.find()) {
+                                String ip = m.group(1);
+                                if (!found.contains(ip)) found.add(ip);
+                            }
+                            if (!found.isEmpty() && via.length() == 0) via = providers[p];
+                        } catch (Throwable e) { }
+                    }
+                }
+                if (!found.isEmpty()) {
+                    for (int i = 0; i < BUILTIN_IPS.length; i++) {
+                        if (!found.contains(BUILTIN_IPS[i])) found.add(BUILTIN_IPS[i]);
+                    }
+                    CF_IPS = found.toArray(new String[0]);
+                    try {
+                        java.net.URL u = new java.net.URL(via);
+                        dnsSource = u.getHost();
+                    } catch (Throwable e) { }
+                }
+            }
+        }).start();
+    }
+
+    private Http open(String url, Map<String, String> extra) throws Exception {
+        String cur = url;
+        for (int hop = 0; hop < 6; hop++) {
+            java.net.URL u = new java.net.URL(cur);
+            String host = u.getHost();
+            String path = u.getFile();
+            if (path == null || path.length() == 0) path = "/";
+            boolean iwara = host.endsWith("iwara.tv");
+            String[] ips = iwara ? CF_IPS
+                    : new String[] { java.net.InetAddress.getByName(host).getHostAddress() };
+
+            Socket raw = null;
+            SSLSocket ssl = null;
+            Exception lastErr = null;
+            int tried = 0;
+            long deadline = System.currentTimeMillis() + 45000;
+            for (int pi = 0; pi < PORTS.length && ssl == null; pi++) {
+                for (int k = 0; k < ips.length && ssl == null; k++) {
+                    if (System.currentTimeMillis() > deadline) break;
+                    Socket t = null;
+                    try {
+                        t = new Socket();
+                        t.connect(new InetSocketAddress(ips[k], PORTS[pi]), 8000);
+                        t.setSoTimeout(60000);
+                        SSLSocket st = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
+                                .createSocket(t, host, PORTS[pi], true);
+                        st.startHandshake();
+                        raw = t;
+                        ssl = st;
+                    } catch (Exception e) {
+                        lastErr = e;
+                        tried++;
+                        if (t != null) { try { t.close(); } catch (Exception ex) { } }
+                        if (e instanceof java.net.ConnectException) break; // 这个端口整体不通，换端口
+                    }
+                }
+                if (System.currentTimeMillis() > deadline) break;
+            }
+            if (ssl == null) {
+                String msg = lastErr == null ? "连不上" : String.valueOf(lastErr.getMessage());
+                if (msg == null || msg.contains("reset") || msg.contains("Reset")) {
+                    throw new Exception("连接被重置（试了 " + tried + " 个节点和端口）");
+                }
+                throw lastErr != null ? lastErr : new Exception("连不上");
+            }
+
+            StringBuilder rq = new StringBuilder();
+            rq.append("GET ").append(path).append(" HTTP/1.1\r\n");
+            rq.append("Host: ").append(host).append("\r\n");
+            rq.append("User-Agent: ").append(UA).append("\r\n");
+            boolean hasAccept = false;
+            if (extra != null) {
+                for (String k : extra.keySet()) {
+                    if ("accept".equalsIgnoreCase(k)) { hasAccept = true; break; }
+                }
+            }
+            if (!hasAccept) rq.append("Accept: */*\r\n");
+            rq.append("Connection: close\r\n");
+            if (extra != null) {
+                for (Map.Entry<String, String> e : extra.entrySet()) {
+                    rq.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
+                }
+            }
+            rq.append("\r\n");
+            OutputStream os = ssl.getOutputStream();
+            os.write(rq.toString().getBytes("UTF-8"));
+            os.flush();
+
+            BufferedInputStream in = new BufferedInputStream(ssl.getInputStream(), 65536);
+            String statusLine = readLine(in);
+            if (statusLine == null) throw new Exception("没有响应");
+            String[] parts = statusLine.split(" ");
+            int code = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+
+            Http resp = new Http();
+            resp.code = code;
+            resp.sock = ssl;
+            String line;
+            while ((line = readLine(in)) != null && line.length() > 0) {
+                int c = line.indexOf(':');
+                if (c > 0) resp.headers.put(line.substring(0, c).trim().toLowerCase(),
+                        line.substring(c + 1).trim());
+            }
+
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = resp.header("location");
+                try { ssl.close(); } catch (Exception e) { }
+                if (loc == null) throw new Exception("跳转没有地址");
+                if (loc.startsWith("//")) loc = "https:" + loc;
+                else if (loc.startsWith("/")) loc = "https://" + host + loc;
+                cur = loc;
+                continue;
+            }
+
+            InputStream body = in;
+            String te = resp.header("transfer-encoding");
+            if (te != null && te.toLowerCase().contains("chunked")) body = new ChunkedInputStream(in);
+            String ce = resp.header("content-encoding");
+            if (ce != null && ce.toLowerCase().contains("gzip")) body = new java.util.zip.GZIPInputStream(body);
+            resp.body = body;
+            return resp;
+        }
+        throw new Exception("跳转太多");
+    }
+
+    private String httpText(String url, Map<String, String> extra) throws Exception {
+        Http r = open(url, extra);
+        try {
+            if (r.code != 200) throw new Exception("HTTP " + r.code);
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = r.body.read(buf)) > 0) bo.write(buf, 0, n);
+            return new String(bo.toByteArray(), "UTF-8");
+        } finally {
+            r.close();
+        }
+    }
+
+    static class ChunkedInputStream extends InputStream {
+        private final InputStream in;
+        private long remain = 0;
+        private boolean done = false;
+
+        ChunkedInputStream(InputStream in) { this.in = in; }
+
+        public int read() throws IOException {
+            byte[] b = new byte[1];
+            int n = read(b, 0, 1);
+            return n < 0 ? -1 : (b[0] & 0xff);
+        }
+
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (done) return -1;
+            if (remain == 0) {
+                String line = chunkLine();
+                if (line == null) { done = true; return -1; }
+                if (line.length() == 0) { line = chunkLine(); if (line == null) { done = true; return -1; } }
+                int semi = line.indexOf(';');
+                if (semi >= 0) line = line.substring(0, semi);
+                line = line.trim();
+                try { remain = Long.parseLong(line, 16); } catch (Exception e) { done = true; return -1; }
+                if (remain == 0) { done = true; return -1; }
+            }
+            int want = (int) Math.min(len, remain);
+            int n = in.read(b, off, want);
+            if (n < 0) { done = true; return -1; }
+            remain -= n;
+            if (remain == 0) chunkLine();
+            return n;
+        }
+
+        private String chunkLine() throws IOException {
+            StringBuilder sb = new StringBuilder();
+            int c;
+            while ((c = in.read()) != -1) {
+                if (c == '\n') return sb.toString().replace("\r", "");
+                sb.append((char) c);
+                if (sb.length() > 64) return sb.toString();
+            }
+            return null;
+        }
+    }
+
+    private static String readLine(InputStream in) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        int c;
+        while ((c = in.read()) != -1) {
+            if (c == '\n') return sb.toString().replace("\r", "");
+            sb.append((char) c);
+            if (sb.length() > 8192) break;
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+}
