@@ -2,6 +2,8 @@ package com.eni.iwara;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Notification;
+import android.app.NotificationManager;
 import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -29,12 +31,14 @@ import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.MediaController;
 import android.widget.VideoView;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -55,6 +59,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -70,9 +75,18 @@ public class MainActivity extends Activity {
             "104.26.0.1", "162.159.0.1", "104.21.1.1"
     };
     // Cloudflare 除了 443，还接受这些 HTTPS 端口
-    private static final int[] PORTS = { 443, 8443, 2053 };
+    private static final int[] PORTS = { 443, 2053, 8443 };
     private static volatile String[] CF_IPS = BUILTIN_IPS;
     private static volatile String dnsSource = "内置";
+    private LinearLayout homeView;
+    private View settingsView;
+    private TextView setDirText, setCacheText, setVersionText, setLatestText;
+    private Button updateBtn;
+    private volatile String latestTag = null;
+    private volatile String latestUrl = null;
+    private boolean checkedOnce = false;
+    private static final String REPO = "Vanclab/iwara-grab";
+    private static final String REPO_URL = "https://github.com/Vanclab/iwara-grab";
     private static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     private static final String SALT = "mSvL05GfEmeEmsEYfGCnVpEjYgTJraJN";
     private static final String AUTHORITY = "com.eni.iwara.files";
@@ -90,7 +104,10 @@ public class MainActivity extends Activity {
     private String[] names = new String[0];
     private String[] subs = new String[0];
     private RowAdapter adapter;
-    private volatile boolean busy = false;
+    private final LinkedList<String> queue = new LinkedList<String>();
+    private volatile boolean workerRunning = false;
+    private NotificationManager nm = null;
+    private static final String CHANNEL = "dl";
     private volatile ServerSocket proxy = null;
     private volatile int proxyPort = 0;
     private final Map<String, String> routes = new java.util.concurrent.ConcurrentHashMap<String, String>();
@@ -105,21 +122,27 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(20), dp(16), dp(8));
         root.setBackgroundColor(Color.parseColor("#F7F5F2"));
+
+        FrameLayout content = new FrameLayout(this);
+
+        homeView = new LinearLayout(this);
+        homeView.setOrientation(LinearLayout.VERTICAL);
+        homeView.setPadding(dp(16), dp(20), dp(16), dp(8));
+        homeView.setBackgroundColor(Color.parseColor("#F7F5F2"));
 
         TextView title = new TextView(this);
         title.setText("Iwara 扒片");
         title.setTextSize(22);
         title.setTextColor(Color.parseColor("#1F1D1B"));
-        root.addView(title);
+        homeView.addView(title);
 
         TextView sub = new TextView(this);
         sub.setText("粘贴链接直接下，下面能看到已扒的片");
         sub.setTextSize(12);
         sub.setTextColor(Color.parseColor("#7A736C"));
         sub.setPadding(0, dp(3), 0, dp(10));
-        root.addView(sub);
+        homeView.addView(sub);
 
         input = new EditText(this);
         input.setHint("https://www.iwara.tv/video/…");
@@ -129,38 +152,43 @@ public class MainActivity extends Activity {
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setBackgroundColor(Color.WHITE);
         input.setPadding(dp(12), dp(8), dp(12), dp(8));
-        root.addView(input);
+        homeView.addView(input);
 
         LinearLayout rowBtns = new LinearLayout(this);
         rowBtns.setOrientation(LinearLayout.HORIZONTAL);
         rowBtns.setPadding(0, dp(8), 0, dp(8));
 
         pasteBtn = new Button(this);
-        pasteBtn.setText("粘贴");
-        rowBtns.addView(pasteBtn, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        styleFlat(pasteBtn, "粘贴", 14);
+        pasteBtn.setTextColor(Color.parseColor("#1F1D1B"));
+        pasteBtn.setBackground(flatBg());
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        lp1.rightMargin = dp(8);
+        rowBtns.addView(pasteBtn, lp1);
 
         dlBtn = new Button(this);
         dlSeg = new Button(this);
-        rowBtns.addView(splitButton(dlBtn, "开始扒", dlSeg, LinearLayout.LayoutParams.WRAP_CONTENT),
-                new LinearLayout.LayoutParams(0, dp(44), 1f));
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        lp2.rightMargin = dp(8);
+        rowBtns.addView(splitButton(dlBtn, "开始扒", dlSeg, LinearLayout.LayoutParams.WRAP_CONTENT), lp2);
 
         onlineBtn = new Button(this);
         stSeg = new Button(this);
         rowBtns.addView(splitButton(onlineBtn, "在线看", stSeg, LinearLayout.LayoutParams.WRAP_CONTENT),
-                new LinearLayout.LayoutParams(0, dp(44), 1f));
-        root.addView(rowBtns);
+                new LinearLayout.LayoutParams(0, dp(40), 1f));
+        homeView.addView(rowBtns);
 
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
         bar.setProgress(0);
-        root.addView(bar);
+        homeView.addView(bar);
 
         status = new TextView(this);
         status.setTextSize(12);
         status.setTextColor(Color.parseColor("#3B3733"));
         status.setPadding(0, dp(6), 0, dp(4));
         status.setText("待机");
-        root.addView(status);
+        homeView.addView(status);
 
         LinearLayout listHead = new LinearLayout(this);
         listHead.setOrientation(LinearLayout.HORIZONTAL);
@@ -174,15 +202,17 @@ public class MainActivity extends Activity {
         listHead.addView(listTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         folderBtn = new Button(this);
-        folderBtn.setText("打开文件夹");
-        listHead.addView(folderBtn);
-        root.addView(listHead);
+        styleFlat(folderBtn, "打开文件夹", 13);
+        folderBtn.setTextColor(Color.parseColor("#1F1D1B"));
+        folderBtn.setBackground(flatBg());
+        listHead.addView(folderBtn, new LinearLayout.LayoutParams(dp(96), dp(34)));
+        homeView.addView(listHead);
 
         adapter = new RowAdapter();
         list = new ListView(this);
         list.setAdapter(adapter);
         list.setDividerHeight(1);
-        root.addView(list, new LinearLayout.LayoutParams(
+        homeView.addView(list, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         emptyView = new TextView(this);
@@ -191,9 +221,20 @@ public class MainActivity extends Activity {
         emptyView.setTextColor(Color.parseColor("#9A938C"));
         emptyView.setGravity(Gravity.CENTER);
         emptyView.setPadding(0, dp(24), 0, 0);
-        root.addView(emptyView);
+        homeView.addView(emptyView);
 
+        content.addView(homeView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        settingsView = buildSettings();
+        settingsView.setVisibility(View.GONE);
+        content.addView(settingsView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        root.addView(content, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(buildTabs());
         setContentView(root);
+        prefs = getSharedPreferences("cfg", MODE_PRIVATE);
 
         pasteBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { pasteFromClipboard(); }
@@ -455,6 +496,20 @@ public class MainActivity extends Activity {
     // ---------- 打开 / 播放 ----------
 
     private File outDir() {
+        String custom = getCustomDir();
+        if (custom.length() > 1) {
+            try {
+                File d = new File(custom);
+                if (d.exists() || d.mkdirs()) {
+                    File probe = new File(d, ".write-test");
+                    FileOutputStream pf = new FileOutputStream(probe);
+                    pf.write(1);
+                    pf.close();
+                    probe.delete();
+                    return d;
+                }
+            } catch (Throwable e) { }
+        }
         try {
             File dir = new File(Environment.getExternalStoragePublicDirectory(
                     Environment.DIRECTORY_DOWNLOADS), "DSH-Go");
@@ -544,9 +599,8 @@ public class MainActivity extends Activity {
     // ---------- 下载 ----------
 
     private void start() {
-        if (busy) { toast("还在扒，等等"); return; }
-        final String id = parseId(input.getText().toString());
-        if (id == null) { toast("没找到 iwara 链接"); return; }
+        List<String> ids = parseIds(input.getText().toString());
+        if (ids.isEmpty()) { toast("没找到 iwara 链接"); return; }
         if (!askedStorage && Build.VERSION.SDK_INT <= 32
                 && checkSelfPermission("android.permission.WRITE_EXTERNAL_STORAGE")
                 != PackageManager.PERMISSION_GRANTED) {
@@ -555,25 +609,105 @@ public class MainActivity extends Activity {
             return;
         }
         askedStorage = true;
-        busy = true;
-        dlBtn.setEnabled(false);
-        setBar(0);
+        synchronized (queue) { queue.addAll(ids); }
+        toast(ids.size() > 1 ? ("加入队列 " + ids.size() + " 个") : "开始扒");
+        startWorker();
+    }
+
+    private List<String> parseIds(String text) {
+        List<String> out = new ArrayList<String>();
+        if (text == null) return out;
+        String[] parts = text.split("[\\s,，;；]+");
+        for (int i = 0; i < parts.length; i++) {
+            String id = parseId(parts[i]);
+            if (id != null && !out.contains(id)) out.add(id);
+        }
+        return out;
+    }
+
+    private void startWorker() {
+        if (workerRunning) {
+            int left;
+            synchronized (queue) { left = queue.size(); }
+            setStatus("队列里还有 " + left + " 个");
+            return;
+        }
+        workerRunning = true;
         new Thread(new Runnable() {
             public void run() {
-                try {
-                    grab(id);
-                } catch (Throwable e) {
-                    final String m = String.valueOf(e.getMessage());
-                    setStatus("扒失败：" + (m.length() > 120 ? m.substring(0, 120) : m));
-                } finally {
-                    busy = false;
-                    ui.post(new Runnable() {
-                        public void run() { dlBtn.setEnabled(true); }
-                    });
-                    refreshList();
+                while (true) {
+                    String id;
+                    synchronized (queue) { id = queue.poll(); }
+                    if (id == null) break;
+                    int left;
+                    synchronized (queue) { left = queue.size(); }
+                    if (left > 0) setBar(0);
+                    try {
+                        grab(id);
+                    } catch (Throwable e) {
+                        String m = String.valueOf(e.getMessage());
+                        if (m.length() > 100) m = m.substring(0, 100);
+                        setStatus("失败(" + id + ")：" + m);
+                    }
                 }
+                workerRunning = false;
+                refreshList();
             }
         }).start();
+    }
+
+    // ---------- 通知条 ----------
+
+    private void initNotif() {
+        if (nm != null) return;
+        nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                Class<?> cls = Class.forName("android.app.NotificationChannel");
+                Object ch = cls.getConstructor(String.class, CharSequence.class, int.class)
+                        .newInstance(CHANNEL, "下载", 2);
+                nm.getClass().getMethod("createNotificationChannel", cls).invoke(nm, ch);
+            } catch (Throwable e) { }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private Notification.Builder newBuilder() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                return (Notification.Builder) Notification.Builder.class
+                        .getConstructor(Context.class, String.class).newInstance(this, CHANNEL);
+            } catch (Throwable e) { }
+        }
+        return new Notification.Builder(this);
+    }
+
+    private void notifyProgress(String name, int pct) {
+        try {
+            initNotif();
+            Notification.Builder b = newBuilder()
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle("Iwara 扒片")
+                    .setContentText(name + "  " + pct + "%")
+                    .setOnlyAlertOnce(true)
+                    .setOngoing(true)
+                    .setProgress(100, Math.max(0, Math.min(100, pct)), false);
+            nm.notify(1, b.build());
+        } catch (Throwable e) { }
+    }
+
+    private void notifyDone(String name) {
+        try {
+            initNotif();
+            Notification.Builder b = newBuilder()
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("Iwara 扒片")
+                    .setContentText("已存好：" + name)
+                    .setAutoCancel(true)
+                    .setOngoing(false);
+            nm.notify(2, b.build());
+            nm.cancel(1);
+        } catch (Throwable e) { }
     }
 
     @Override
@@ -589,10 +723,7 @@ public class MainActivity extends Activity {
 
         LinearLayout inner = new LinearLayout(this);
         inner.setOrientation(LinearLayout.HORIZONTAL);
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setColor(Color.parseColor("#DFDBD5"));
-        bg.setCornerRadius(dp(10));
-        inner.setBackground(bg);
+        inner.setBackground(flatBg());
         box.addView(inner, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
 
@@ -646,6 +777,355 @@ public class MainActivity extends Activity {
                     }
                 })
                 .show();
+    }
+
+    // ---------- 底部 Tab ----------
+
+    private Button tabHome, tabSet;
+
+    private View buildTabs() {
+        LinearLayout tabBar = new LinearLayout(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        tabBar.setBackgroundColor(Color.parseColor("#E9E5DF"));
+
+        tabHome = new Button(this);
+        tabSet = new Button(this);
+        styleFlat(tabHome, "主页", 14);
+        styleFlat(tabSet, "设置", 14);
+        tabHome.setTextColor(Color.parseColor("#1F1D1B"));
+        tabSet.setTextColor(Color.parseColor("#7A736C"));
+        tabBar.addView(tabHome, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        tabBar.addView(tabSet, new LinearLayout.LayoutParams(0, dp(48), 1f));
+
+        tabHome.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showTab(0); }
+        });
+        tabSet.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showTab(1); }
+        });
+        return tabBar;
+    }
+
+    private void showTab(int i) {
+        homeView.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
+        settingsView.setVisibility(i == 1 ? View.VISIBLE : View.GONE);
+        tabHome.setTextColor(Color.parseColor(i == 0 ? "#1F1D1B" : "#7A736C"));
+        tabSet.setTextColor(Color.parseColor(i == 1 ? "#1F1D1B" : "#7A736C"));
+        if (i == 1) {
+            refreshSettings();
+            if (!checkedOnce) checkUpdate(false);
+        }
+    }
+
+    // ---------- 设置页 ----------
+
+    private TextView sectionLabel(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(13);
+        t.setTextColor(Color.parseColor("#8A8279"));
+        t.setPadding(0, dp(18), 0, dp(4));
+        return t;
+    }
+
+    private TextView bodyLabel(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(13);
+        t.setTextColor(Color.parseColor("#3B3733"));
+        t.setPadding(0, 0, 0, dp(6));
+        return t;
+    }
+
+    private android.graphics.drawable.GradientDrawable flatBg() {
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.parseColor("#DFDBD5"));
+        bg.setCornerRadius(dp(10));
+        return bg;
+    }
+
+    private void addRow(LinearLayout parent, Button b) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(40));
+        lp.bottomMargin = dp(8);
+        parent.addView(b, lp);
+    }
+
+    private Button flatButton(String text, View.OnClickListener l) {
+        Button b = new Button(this);
+        styleFlat(b, text, 14);
+        b.setTextColor(Color.parseColor("#1F1D1B"));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.parseColor("#DFDBD5"));
+        bg.setCornerRadius(dp(10));
+        b.setBackground(bg);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private View buildSettings() {
+        ScrollView sc = new ScrollView(this);
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setPadding(dp(16), dp(20), dp(16), dp(24));
+        v.setBackgroundColor(Color.parseColor("#F7F5F2"));
+
+        TextView title = new TextView(this);
+        title.setText("设置");
+        title.setTextSize(22);
+        title.setTextColor(Color.parseColor("#1F1D1B"));
+        v.addView(title);
+
+        v.addView(sectionLabel("下载地址"));
+        setDirText = bodyLabel("");
+        setDirText.setTextSize(12);
+        v.addView(setDirText);
+        Button pickBtn = flatButton("选择目录", new View.OnClickListener() {
+            public void onClick(View x) { pickDir(); }
+        });
+        pickBtn.setOnLongClickListener(new View.OnLongClickListener() {
+            public boolean onLongClick(View x) { chooseDirDialog(); return true; }
+        });
+        addRow(v, pickBtn);
+
+        v.addView(sectionLabel("缓存"));
+        setCacheText = bodyLabel("");
+        v.addView(setCacheText);
+        addRow(v, flatButton("清除缓存", new View.OnClickListener() {
+            public void onClick(View x) {
+                clearCache();
+                refreshSettings();
+                toast("缓存已清");
+            }
+        }));
+
+        v.addView(sectionLabel("版本与更新"));
+        setVersionText = bodyLabel("");
+        v.addView(setVersionText);
+        setLatestText = bodyLabel("");
+        v.addView(setLatestText);
+
+        updateBtn = flatButton("检查更新", new View.OnClickListener() {
+            public void onClick(View x) {
+                if (latestUrl != null && compareVer(stripV(latestTag), versionName()) > 0) {
+                    openUrl(latestUrl);
+                } else {
+                    checkUpdate(true);
+                }
+            }
+        });
+        addRow(v, updateBtn);
+
+        addRow(v, flatButton("打开 GitHub 仓库", new View.OnClickListener() {
+            public void onClick(View x) { openUrl(REPO_URL); }
+        }));
+
+        sc.addView(v);
+        return sc;
+    }
+
+    private void refreshSettings() {
+        if (setDirText == null) return;
+        setDirText.setText(outDir().getAbsolutePath());
+        setCacheText.setText(human(dirSize(getCacheDir())));
+        setVersionText.setText("当前版本 v" + versionName());
+        if (latestTag != null) setLatestText.setText("仓库最新 " + latestTag);
+    }
+
+    private static final int REQ_DIR = 42;
+
+    private void pickDir() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(i, REQ_DIR);
+        } catch (Throwable e) {
+            toast("系统没有文件选择器，长按手动输入");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_DIR) return;
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        String path = treeToPath(data.getData());
+        if (path == null) { toast("这个位置拿不到真实路径，换一个目录"); return; }
+        File dir = new File(path);
+        try {
+            if (!dir.exists() && !dir.mkdirs()) { toast("目录建不出来"); return; }
+            File probe = new File(dir, ".write-test");
+            FileOutputStream pf = new FileOutputStream(probe);
+            pf.write(1);
+            pf.close();
+            probe.delete();
+        } catch (Throwable e) {
+            toast("这个目录写不进去");
+            return;
+        }
+        prefs.edit().putString("dlDir", path).apply();
+        refreshSettings();
+        refreshList();
+        toast("已设为 " + path);
+    }
+
+    private String treeToPath(Uri uri) {
+        try {
+            String docId = android.provider.DocumentsContract.getTreeDocumentId(uri);
+            if (docId == null) return null;
+            int colon = docId.indexOf(':');
+            if (colon < 0) return null;
+            String vol = docId.substring(0, colon);
+            String rel = docId.substring(colon + 1);
+            String base;
+            if ("primary".equalsIgnoreCase(vol)) {
+                base = Environment.getExternalStorageDirectory().getAbsolutePath();
+            } else {
+                base = "/storage/" + vol;
+            }
+            if (rel.length() == 0) return base;
+            return base + "/" + rel;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private void chooseDirDialog() {
+        final EditText e = new EditText(this);
+        e.setSingleLine(false);
+        String custom = getCustomDir();
+        e.setText(custom.length() > 0 ? custom : outDir().getAbsolutePath());
+        new AlertDialog.Builder(this)
+                .setTitle("下载目录（绝对路径）")
+                .setView(e)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        String path = e.getText().toString().trim();
+                        if (!path.startsWith("/")) { toast("要填绝对路径"); return; }
+                        prefs.edit().putString("dlDir", path).apply();
+                        File dir = new File(path);
+                        if (!dir.exists() && !dir.mkdirs()) { toast("目录建不出来"); return; }
+                        refreshSettings();
+                        refreshList();
+                        toast("已保存");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private String getCustomDir() {
+        if (prefs == null) prefs = getSharedPreferences("cfg", MODE_PRIVATE);
+        String d = prefs.getString("dlDir", "");
+        return d == null ? "" : d.trim();
+    }
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable e) {
+            return "0";
+        }
+    }
+
+    private static String stripV(String tag) {
+        if (tag == null) return "0";
+        String t = tag.trim();
+        if (t.startsWith("v") || t.startsWith("V")) t = t.substring(1);
+        return t;
+    }
+
+    private static int compareVer(String a, String b) {
+        String[] x = a.split("[^0-9]+");
+        String[] y = b.split("[^0-9]+");
+        int n = Math.max(x.length, y.length);
+        for (int i = 0; i < n; i++) {
+            int xi = 0, yi = 0;
+            try { if (i < x.length && x[i].length() > 0) xi = Integer.parseInt(x[i]); } catch (Exception e) { }
+            try { if (i < y.length && y[i].length() > 0) yi = Integer.parseInt(y[i]); } catch (Exception e) { }
+            if (xi != yi) return xi > yi ? 1 : -1;
+        }
+        return 0;
+    }
+
+    private void checkUpdate(final boolean manual) {
+        checkedOnce = true;
+        if (setLatestText != null) setLatestText.setText("正在检查…");
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    Map<String, String> h = new HashMap<String, String>();
+                    h.put("Accept", "application/vnd.github+json");
+                    h.put("User-Agent", "iwara-grab");
+                    String body = httpText("https://api.github.com/repos/" + REPO + "/releases/latest", h);
+                    JSONObject o = new JSONObject(body);
+                    latestTag = o.optString("tag_name", "");
+                    latestUrl = o.optString("html_url", REPO_URL);
+                    final boolean newer = compareVer(stripV(latestTag), versionName()) > 0;
+                    ui.post(new Runnable() {
+                        public void run() {
+                            if (setLatestText != null) setLatestText.setText("仓库最新 " + latestTag);
+                            if (updateBtn != null) updateBtn.setText(newer ? ("更新到 " + latestTag) : "检查更新");
+                            if (manual) toast(newer ? ("发现新版本 " + latestTag) : "已经是最新");
+                        }
+                    });
+                } catch (final Throwable e) {
+                    ui.post(new Runnable() {
+                        public void run() {
+                            if (setLatestText != null) setLatestText.setText("检查失败：" + String.valueOf(e.getMessage()));
+                            if (updateBtn != null) updateBtn.setText("检查更新");
+                            if (manual) toast("检查失败");
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void openUrl(String url) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable e) {
+            toast("没有能打开链接的应用");
+        }
+    }
+
+    private static String human(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1048576) return String.format("%.0f KB", bytes / 1024.0);
+        return String.format("%.1f MB", bytes / 1048576.0);
+    }
+
+    private static long dirSize(File f) {
+        if (f == null || !f.exists()) return 0;
+        if (f.isFile()) return f.length();
+        long total = 0;
+        File[] kids = f.listFiles();
+        if (kids != null) for (int i = 0; i < kids.length; i++) total += dirSize(kids[i]);
+        return total;
+    }
+
+    private void clearCache() {
+        try {
+            File cd = getCacheDir();
+            File[] kids = cd.listFiles();
+            if (kids != null) for (int i = 0; i < kids.length; i++) deleteRec(kids[i]);
+            synchronized (thumbs) { thumbs.clear(); }
+            ui.post(new Runnable() { public void run() { adapter.notifyDataSetChanged(); } });
+        } catch (Throwable e) { }
+    }
+
+    private static void deleteRec(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (int i = 0; i < kids.length; i++) deleteRec(kids[i]);
+        }
+        f.delete();
     }
 
     // ---------- 元数据 / 选档 ----------
@@ -876,7 +1356,6 @@ public class MainActivity extends Activity {
         setStatus("取元数据…");
         JSONObject v = fetchMeta(id);
         String title = v.optString("title", id).trim();
-        setStatus("解析画质…");
         String[] pick = pickDownload(v, dlQ);
         if (pick == null) { setStatus("没解析到可下载格式"); return; }
         String dl = pick[0];
@@ -887,38 +1366,81 @@ public class MainActivity extends Activity {
 
         File dir = outDir();
         File dest = new File(dir, safe(title) + ".mp4");
-        setStatus("下载 " + quality + " → " + dest.getName());
+        File part = new File(dest.getAbsolutePath() + ".part");
 
-        Http r = open(dl, null);
-        long total = -1;
-        String cl = r.header("content-length");
-        if (cl != null) { try { total = Long.parseLong(cl.trim()); } catch (Exception e) { total = -1; } }
-        if (total <= 0) {
-            try {
-                long sz = v.getJSONObject("file").optLong("size", -1);
-                if (sz > 0 && best >= 100) total = sz;
-            } catch (Exception e) { }
+        long expected = -1;
+        try { expected = v.getJSONObject("file").optLong("size", -1); } catch (Exception e) { }
+        if (dest.exists() && expected > 0 && dest.length() == expected) {
+            setStatus("已经有了：" + dest.getName());
+            return;
         }
-        FileOutputStream fos = new FileOutputStream(dest);
-        InputStream in = r.body;
-        byte[] buf = new byte[131072];
-        long done = 0;
-        int lastPct = -1;
-        int n;
-        while ((n = in.read(buf)) > 0) {
-            fos.write(buf, 0, n);
-            done += n;
-            if (total > 0) {
-                int pct = (int) (done * 100 / total);
-                if (pct != lastPct) { lastPct = pct; setBar(pct); }
+
+        long have = part.exists() ? part.length() : 0;
+        Map<String, String> extra = null;
+        if (have > 0) {
+            extra = new HashMap<String, String>();
+            extra.put("Range", "bytes=" + have + "-");
+        }
+        Http r = open(dl, extra);
+
+        long total = -1;
+        if (r.code == 206) {
+            String cr = r.header("content-range");
+            if (cr != null) {
+                int slash = cr.lastIndexOf('/');
+                if (slash > 0) {
+                    try { total = Long.parseLong(cr.substring(slash + 1).trim()); } catch (Exception e) { }
+                }
+            }
+        } else {
+            have = 0;
+        }
+        if (total <= 0) {
+            String cl = r.header("content-length");
+            if (cl != null) {
+                try { total = Long.parseLong(cl.trim()) + have; } catch (Exception e) { }
             }
         }
-        fos.flush();
-        fos.close();
-        r.close();
+        if (total <= 0) total = expected;
+
+        setStatus((have > 0 ? "续传 " : "下载 ") + quality + " → " + dest.getName()
+                + (have > 0 ? ("（已有 " + (have / 1048576) + " MB）") : ""));
+        notifyProgress(dest.getName(), (int) (have * 100 / (total > 0 ? total : have + 1)));
+
+        FileOutputStream fos = new FileOutputStream(part, have > 0);
+        InputStream in = r.body;
+        byte[] buf = new byte[131072];
+        long done = have;
+        int lastPct = -1;
+        int n;
+        try {
+            while ((n = in.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+                done += n;
+                if (total > 0) {
+                    int pct = (int) (done * 100 / total);
+                    if (pct != lastPct) {
+                        lastPct = pct;
+                        setBar(pct);
+                        notifyProgress(dest.getName(), pct);
+                    }
+                }
+            }
+            fos.flush();
+        } finally {
+            try { fos.close(); } catch (Exception e) { }
+            r.close();
+        }
+
+        if (total > 0 && done != total) {
+            throw new Exception("只拿到 " + done + "/" + total + " 字节，下次点会续传");
+        }
+
+        if (dest.exists() && !dest.delete()) throw new Exception("旧文件删不掉");
+        if (!part.renameTo(dest)) throw new Exception("改名失败");
         setBar(100);
         setStatus("已存好：" + dest.getAbsolutePath() + "\n" + (done / 1048576) + " MB");
-        toast("扒完了");
+        notifyDone(dest.getName());
         refreshList();
     }
 
