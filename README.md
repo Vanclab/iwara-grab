@@ -1,6 +1,15 @@
 # Iwara 扒片 (iwara-grab)
 
-一个 21–33 KB 的 Android 小工具：粘贴 iwara.tv 链接就能下载或在线播放，**不用改 DNS、不用 root、不用代理**。
+[![Release](https://img.shields.io/github/v/release/Vanclab/iwara-grab?label=release)](https://github.com/Vanclab/iwara-grab/releases/latest)
+[![License](https://img.shields.io/github/license/Vanclab/iwara-grab?label=license)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/Vanclab/iwara-grab?label=stars)](https://github.com/Vanclab/iwara-grab/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/Vanclab/iwara-grab/total?label=downloads)](https://github.com/Vanclab/iwara-grab/releases)
+[![Android](https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white)](#)
+[![APK](https://img.shields.io/badge/APK-57_KB-blue)](#)
+[![DNS](https://img.shields.io/badge/DNS-bypassed-success)](#)
+[![root](https://img.shields.io/badge/root-not_required-brightgreen)](#)
+
+一个 57 KB 的 Android 小工具：粘贴 iwara.tv 链接就能下载或在线播放，**不用改 DNS、不用 root、不用代理**。
 
 之所以做得出来，是因为它不信任系统的域名解析——App 自己直连 Cloudflare 边缘节点、自己完成 TLS，所以运营商级别的 DNS 污染对它无效。
 
