@@ -75,6 +75,56 @@
 - 不支持倍速、字幕、投屏
 - 自签证书，无法通过应用商店更新
 
+## English
+
+**iwara-grab** is a tiny Android client for downloading and streaming videos from iwara.tv — **no VPN, no root, no system DNS change**. The APK is under 100 KB and contains no third-party libraries.
+
+It works because it never trusts the system resolver: the app connects straight to Cloudflare edge IPs, performs TLS itself with the real SNI, and hand-rolls HTTP/1.1 (including chunked transfer, gzip and Range requests). DNS poisoning therefore has nothing to poison.
+
+> ⚠️ **Adult content.** This tool accesses an 18+ video site. Make sure you are of legal age and comply with your local laws.
+>
+> ⚠️ **Personal use only.** Do not redistribute downloaded material; respect the creators and the platform's terms.
+
+### Features
+
+- **Download** — paste a link, pick a quality (`Source / 540 / 360`), files land in `Download/DSH-Go/` and are indexed by the gallery.
+- **Resumable** — writes to a `.part` file; interrupted downloads continue from where they stopped.
+- **Queue** — paste several links at once; downloads run concurrently (default 3, adjustable 1–5).
+- **Streaming** — a local `127.0.0.1` proxy feeds the player, so playback bypasses the poisoned DNS too. Quality can be switched while playing without losing progress.
+- **Search & ranking** — browse by tag, author name or profile URL; a ranking page builds today / this week / this year lists sorted by likes or views.
+- **Notifications**, per-frame thumbnails, custom download directory, cache management, in-app update check against GitHub Releases.
+
+### Install
+
+Grab the latest APK from [Releases](https://github.com/Vanclab/iwara-grab/releases/latest) and sideload it. The APK is self-signed, so you will have to allow installation from unknown sources.
+
+- Android 6.0+ (API 23), targetSdk 29
+- Pure Java, no native libraries — works on any CPU architecture
+
+### Build
+
+No Gradle required. You only need the Android SDK's `aapt2`, `dx`, `apksigner`, `zipalign` and a JDK:
+
+```sh
+./build.sh
+```
+
+The script runs `aapt2 compile` → `aapt2 link` → `javac` → `dx` → package → `zipalign` → `apksigner`. A keystore (`eni.keystore`, password `enipass`) is generated on first build — **replace it with your own key before publishing anything**.
+
+### How it defeats DNS poisoning
+
+1. Resolve the real IPs via DNS-over-HTTPS (`doh.pub`) at startup; fall back to seven built-in Cloudflare edge IPs.
+2. Connect to the IP directly and run the TLS handshake with the genuine SNI — certificate validation still applies.
+3. Try `443 → 2053 → 8443` and every edge IP until one completes the handshake.
+4. Parse HTTP/1.1 by hand: redirects, `Transfer-Encoding: chunked`, `Content-Encoding: gzip`, `Range`.
+5. For streaming, serve the upstream bytes through a minimal local HTTP server so the player only ever talks to `127.0.0.1`.
+
+### Known limitations
+
+- Cannot bypass **SNI-based** blocking (e.g. a campus network filtering `pixiv.net`). That is a different layer and requires a tunnel.
+- No playback speed control, subtitles or casting.
+- Self-signed certificate: no store updates, sideload only.
+
 ## 更新日志
 
 见 [CHANGELOG.md](CHANGELOG.md)。
