@@ -1821,7 +1821,7 @@ public class MainActivity extends Activity {
         final AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle(it.title);
         if (isLogged()) {
-            b.setItems(new String[] { "下载到本地", "在线看", "填入主页输入框", "点赞", "取消点赞" },
+            b.setItems(new String[] { "下载到本地", "在线看", "填入主页输入框", "点赞 / 取消点赞" },
                     new DialogInterface.OnClickListener() {
                         public void onClick(DialogInterface d, int w) {
                             if (w == 0) { enqueue(it.id, it.title); showTab(0); }
@@ -1830,7 +1830,7 @@ public class MainActivity extends Activity {
                                 input.setText("https://www.iwara.tv/video/" + it.id);
                                 showTab(0);
                             } else {
-                                likeVideo(it.id, w == 3);
+                                likeVideo(it.id);
                             }
                         }
                     });
@@ -1850,13 +1850,23 @@ public class MainActivity extends Activity {
         b.show();
     }
 
-    private void likeVideo(final String id, final boolean like) {
+    private void likeVideo(final String id) {
+        if (!isLogged()) { toast("先登录"); return; }
+        toast("处理中…");
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    apiJson(like ? "POST" : "DELETE", "/video/" + id + "/like",
-                            like ? "{}" : null, authAccess);
-                    toast(like ? "已点赞" : "已取消点赞");
+                    boolean liked = false;
+                    try {
+                        String v = apiJson("GET", "/video/" + id, null, authAccess);
+                        liked = new JSONObject(v).optBoolean("liked", false);
+                    } catch (Throwable e) { }
+                    apiJson(liked ? "DELETE" : "POST", "/video/" + id + "/like",
+                            liked ? null : "{}", authAccess);
+                    final boolean nowLiked = !liked;
+                    ui.post(new Runnable() {
+                        public void run() { toast(nowLiked ? "已点赞" : "已取消点赞"); }
+                    });
                 } catch (final Throwable e) {
                     ui.post(new Runnable() {
                         public void run() { toast("操作失败：" + String.valueOf(e.getMessage())); }
@@ -2926,24 +2936,7 @@ public class MainActivity extends Activity {
                     refreshSelection();
                     return;
                 }
-                final VideoItem it = rankResults.get(pos);
-                String[] ops = new String[] { "下载到本地", "在线看", "填入主页输入框" };
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle(it.title)
-                        .setItems(ops, new DialogInterface.OnClickListener() {
-                            public void onClick(DialogInterface dd, int w) {
-                                if (w == 0) {
-                                    enqueue(it.id, it.title);
-                                    showTab(0);
-                                } else if (w == 1) {
-                                    startOnlineId(it.id);
-                                } else {
-                                    input.setText("https://www.iwara.tv/video/" + it.id);
-                                    showTab(0);
-                                }
-                            }
-                        })
-                        .show();
+                videoOptions(rankResults.get(pos));
             }
         });
 
