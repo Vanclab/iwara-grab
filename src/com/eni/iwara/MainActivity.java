@@ -1559,6 +1559,10 @@ public class MainActivity extends Activity {
         b.setMinimumWidth(0);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
+        // Material 按钮默认带 elevation 阴影，压在胶囊圆/其他控件上会露边，统一去掉
+        b.setElevation(0f);
+        b.setTranslationZ(0f);
+        try { b.setStateListAnimator(null); } catch (Throwable e) { }
     }
 
     private void setLabels() {
