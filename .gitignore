@@ -4,3 +4,4 @@ eni.keystore
 *.iml
 .DS_Store
 *.idsig
+src/com/eni/iwara/AccountProviderImpl.java
