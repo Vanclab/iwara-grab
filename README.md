@@ -24,6 +24,25 @@
 
 ---
 
+## 两个版本，按需选择
+
+本仓库同时维护两条产品线，功能核心一样（下载、播放、搜索、排行），差别只在「账号」：
+
+| | **无登录版**（推荐给没有 iwara 账号的人） | **登录版**（推荐给有 iwara 账号的人） |
+|---|---|---|
+| 登录 | 不需要，也没有登录入口 | 用邮箱密码登录（只换 token，不存密码） |
+| 收藏 / 点赞 | **只保存在本机**，换设备或重装后不保留 | 同步到你的 iwara 账号 |
+| 关注作者 | **只保存在本机** | 同步到账号 |
+| 私有 / 隐藏视频 | 看不到 | 登录后可看 |
+| 适合 | 只想下载、只想本地收藏 | 有自己的收藏夹、关注列表 |
+
+- **无登录版**：下载 [`no-login` 分支的 Release](https://github.com/Vanclab/iwara-grab/releases/latest)（当前 Latest 就是它）
+- **登录版**：见 [`login-dev` 分支](https://github.com/Vanclab/iwara-grab/tree/login-dev) 下的预发布 Release
+
+> 两个版本的包名相同、签名相同，**可以互相覆盖安装**，但无登录版的本地收藏不会带到登录版里。
+
+---
+
 ## 功能
 
 - **下载**：粘贴链接 → 选画质 → 存到 `Download/DSH-Go/`，自动扫进相册
@@ -47,7 +66,7 @@
 
 ## 安装
 
-下载 [release/iwara-grab-5.7.apk](release/iwara-grab-5.7.apk) 直接安装。
+在 [Releases](https://github.com/Vanclab/iwara-grab/releases) 里下载最新 APK 直接安装（无登录版为 Latest）。
 
 - 自签证书，安装时需要允许「未知来源」
 - 最低 Android 6.0（API 23），targetSdk 29
