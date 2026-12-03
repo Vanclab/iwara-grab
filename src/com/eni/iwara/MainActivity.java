@@ -1923,6 +1923,11 @@ public class MainActivity extends Activity {
         rankingView.setVisibility(i == 2 ? View.VISIBLE : View.GONE);
         if (accountView != null) accountView.setVisibility(i == 3 ? View.VISIBLE : View.GONE);
         settingsView.setVisibility(i == 4 ? View.VISIBLE : View.GONE);
+        if (selecting) {
+            selecting = false;
+            selectedIds.clear();
+            refreshSelection();
+        }
         if (capsule != null) capsule.syncActive(i);
         if (tabHome != null) tabHome.setActive(i == 0);
         if (tabSearch != null) tabSearch.setActive(i == 1);
@@ -3539,7 +3544,6 @@ public class MainActivity extends Activity {
 
         sp.list.setAdapter(ad);
         authorSelectBar = buildSelectBar(items, "author");
-        sp.root.addView(authorSelectBar);
         sp.list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
             public boolean onItemLongClick(AdapterView<?> p2, View v, int pos, long id) {
                 if (pos < 0 || pos >= items.size()) return false;
@@ -4312,7 +4316,6 @@ public class MainActivity extends Activity {
         v.addView(pager);
 
         selectBar = buildSelectBar(results, "search");
-        v.addView(selectBar);
 
         prev.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) { showPage(pageIndex - 1); }
@@ -4473,7 +4476,6 @@ public class MainActivity extends Activity {
         });
 
         rankSelectBar = buildSelectBar(rankResults, "rank");
-        v.addView(rankSelectBar);
 
         winToday.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) { switchWindow("today"); }
@@ -5136,15 +5138,47 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 选择栏浮在胶囊上方；extra 为底部按钮（显示更多/分页）占用的高度，避免压住它们 */
-    private void placeSelectBar(LinearLayout bar, int extraBottomDp) {
+    /**
+     * 选择栏作为浮层挂在 contentBox 上，不占页面布局空间（不会把「显示更多」顶上去）。
+     * anchor 为页面底部按钮（显示更多 / 分页），浮层贴在它上方，二者不重叠。
+     */
+    private void showSelectBar(final LinearLayout bar, final View anchor) {
         if (bar == null) return;
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.BOTTOM;
         lp.leftMargin = dp(8);
         lp.rightMargin = dp(8);
-        lp.bottomMargin = dp(70 + extraBottomDp);
-        bar.setLayoutParams(lp);
+        lp.bottomMargin = dp(70);
+        if (bar.getParent() != contentBox) {
+            if (bar.getParent() instanceof ViewGroup) {
+                try { ((ViewGroup) bar.getParent()).removeView(bar); } catch (Throwable e) { }
+            }
+            contentBox.addView(bar, lp);
+        } else {
+            bar.setLayoutParams(lp);
+        }
+        bar.setVisibility(View.VISIBLE);
+        try { contentBox.bringChildToFront(bar); } catch (Throwable e) { }
+        if (anchor == null) return;
+        contentBox.post(new Runnable() {
+            public void run() {
+                try {
+                    if (bar.getVisibility() != View.VISIBLE) return;
+                    if (anchor.getVisibility() != View.VISIBLE) return;
+                    int[] cb = new int[2];
+                    contentBox.getLocationOnScreen(cb);
+                    int[] ab = new int[2];
+                    anchor.getLocationOnScreen(ab);
+                    int anchorTop = ab[1] - cb[1];
+                    FrameLayout.LayoutParams p2 = (FrameLayout.LayoutParams) bar.getLayoutParams();
+                    if (p2 == null) return;
+                    int m = contentBox.getHeight() - anchorTop + dp(8);
+                    p2.bottomMargin = Math.max(dp(70), m);
+                    bar.setLayoutParams(p2);
+                } catch (Throwable e) { }
+            }
+        });
     }
 
     private LinearLayout buildSelectBar(final List<VideoItem> data, final String scope) {
@@ -5159,7 +5193,6 @@ public class MainActivity extends Activity {
         bar.setBackground(sbbg);
         bar.setElevation(dp(6));
         bar.setPadding(dp(4), dp(4), dp(4), dp(4));
-        placeSelectBar(bar, 0);
 
         final TextView count = new TextView(this);
         count.setTextSize(12);
@@ -5232,18 +5265,18 @@ public class MainActivity extends Activity {
         String t = "已选 " + selectedIds.size() + " 个";
         if (selectCount != null) selectCount.setText(t);
         if (rankSelectCount != null) rankSelectCount.setText(t);
-        if (selectBar != null) selectBar.setVisibility(
-                selecting && "search".equals(selScope) ? View.VISIBLE : View.GONE);
-        if (rankSelectBar != null) rankSelectBar.setVisibility(
-                selecting && "rank".equals(selScope) ? View.VISIBLE : View.GONE);
+        boolean searchSel = selecting && "search".equals(selScope);
+        boolean rankSel = selecting && "rank".equals(selScope);
+        boolean authorSel = selecting && "author".equals(selScope);
+        if (selectBar != null) selectBar.setVisibility(searchSel ? View.VISIBLE : View.GONE);
+        if (rankSelectBar != null) rankSelectBar.setVisibility(rankSel ? View.VISIBLE : View.GONE);
         if (authorSelectCount != null) authorSelectCount.setText(t);
-        if (authorSelectBar != null) authorSelectBar.setVisibility(
-                selecting && "author".equals(selScope) ? View.VISIBLE : View.GONE);
+        if (authorSelectBar != null) authorSelectBar.setVisibility(authorSel ? View.VISIBLE : View.GONE);
         boolean moreShown = rankMore != null && rankMore.getVisibility() == View.VISIBLE;
-        placeSelectBar(rankSelectBar, moreShown ? 46 : 0);
         boolean pagerShown = pagerBar != null && pagerBar.getVisibility() == View.VISIBLE;
-        placeSelectBar(selectBar, pagerShown ? 46 : 0);
-        placeSelectBar(authorSelectBar, 0);
+        if (rankSel) showSelectBar(rankSelectBar, moreShown ? rankMore : null);
+        else if (searchSel) showSelectBar(selectBar, pagerShown ? pagerBar : null);
+        else if (authorSel) showSelectBar(authorSelectBar, null);
         if (authorAdapter != null) authorAdapter.notifyDataSetChanged();
         if (searchAdapter != null) searchAdapter.notifyDataSetChanged();
         if (rankAdapter != null) rankAdapter.notifyDataSetChanged();
