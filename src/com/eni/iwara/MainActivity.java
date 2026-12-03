@@ -461,6 +461,8 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         contentBox = content;
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
         content.setPadding(0, 0, 0, 0);
         FrameLayout stage = new FrameLayout(this);
         stage.addView(content, new FrameLayout.LayoutParams(
@@ -5510,7 +5512,7 @@ public class MainActivity extends Activity {
                     int anchorTop = ab[1] - cb[1];
                     FrameLayout.LayoutParams p2 = (FrameLayout.LayoutParams) bar.getLayoutParams();
                     if (p2 == null) return;
-                    int m = contentBox.getHeight() - anchorTop + dp(8);
+                    int m = contentBox.getHeight() - anchorTop + dp(12);
                     p2.bottomMargin = Math.max(dp(70), m);
                     bar.setLayoutParams(p2);
                 } catch (Throwable e) { }
@@ -5524,17 +5526,23 @@ public class MainActivity extends Activity {
         bar.setVisibility(View.GONE);
         // 浮在胶囊导航之上，留出胶囊高度，避免被胶囊遮住点不到
         android.graphics.drawable.GradientDrawable sbbg = new android.graphics.drawable.GradientDrawable();
-        sbbg.setCornerRadius(dp(14));
+        sbbg.setCornerRadius(dp(16));
         sbbg.setColor(cCard());
         sbbg.setStroke(dp(1), dark ? 0xFF3A3A3A : 0xFFE6E0D8);
         bar.setBackground(sbbg);
         bar.setElevation(dp(6));
-        bar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setClipChildren(false);
+        bar.setClipToPadding(false);
+        bar.setPadding(dp(6), dp(7), dp(6), dp(7));
+        bar.setMinimumHeight(dp(54));
 
         final TextView count = new TextView(this);
-        count.setTextSize(12);
+        count.setTextSize(13);
         count.setTextColor(cText2());
         count.setGravity(Gravity.CENTER_VERTICAL);
+        count.setSingleLine(true);
+        count.setPadding(dp(10), 0, 0, 0);
         bar.addView(count, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
         Button all = new Button(this);
@@ -5598,16 +5606,32 @@ public class MainActivity extends Activity {
         return bar;
     }
 
+    private void setSelCountText(TextView tv) {
+        if (tv == null) return;
+        String n = String.valueOf(selectedIds.size());
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+        sb.append("已选 ");
+        int st = sb.length();
+        sb.append(n);
+        sb.setSpan(new android.text.style.ForegroundColorSpan(cAccent()), st, sb.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new android.text.style.RelativeSizeSpan(1.35f), st, sb.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), st, sb.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append(" 个");
+        tv.setText(sb);
+    }
+
     private void refreshSelection() {
-        String t = "已选 " + selectedIds.size() + " 个";
-        if (selectCount != null) selectCount.setText(t);
-        if (rankSelectCount != null) rankSelectCount.setText(t);
+        setSelCountText(selectCount);
+        setSelCountText(rankSelectCount);
+        setSelCountText(authorSelectCount);
         boolean searchSel = selecting && "search".equals(selScope);
         boolean rankSel = selecting && "rank".equals(selScope);
         boolean authorSel = selecting && "author".equals(selScope);
         if (selectBar != null) selectBar.setVisibility(searchSel ? View.VISIBLE : View.GONE);
         if (rankSelectBar != null) rankSelectBar.setVisibility(rankSel ? View.VISIBLE : View.GONE);
-        if (authorSelectCount != null) authorSelectCount.setText(t);
         if (authorSelectBar != null) authorSelectBar.setVisibility(authorSel ? View.VISIBLE : View.GONE);
         boolean moreShown = rankMore != null && rankMore.getVisibility() == View.VISIBLE;
         boolean pagerShown = pagerBar != null && pagerBar.getVisibility() == View.VISIBLE;
