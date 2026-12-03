@@ -15,6 +15,10 @@ import android.content.res.Configuration;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.animation.ValueAnimator;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.view.ViewAnimationUtils;
+import android.view.animation.DecelerateInterpolator;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -111,7 +115,8 @@ public class MainActivity extends Activity {
     private View favView, followView;
     private FrameLayout subHost;
     private boolean inSubPage = false;
-    private TextView setDirText, setCacheText, setVersionText, setLatestText;
+    private TextView setDirText, setCacheText, setStreamCacheText, setVersionText, setLatestText;
+    private LinearLayout histRow;
     private Button updateBtn;
     private volatile String latestTag = null;
     private volatile String latestUrl = null;
@@ -225,6 +230,11 @@ public class MainActivity extends Activity {
     private final java.util.LinkedHashMap<String, Job> jobs =
             new java.util.LinkedHashMap<String, Job>();
     static volatile MainActivity INSTANCE = null;
+    // 日夜切换的径向揭示：recreate 前抓一帧旧界面，重建后盖在顶层收缩揭开
+    private boolean themeAnimating;
+    private static boolean THEME_IN_ANIM;
+    private static Bitmap THEME_SNAP;
+    private static int THEME_OX = -1, THEME_OY = -1;
     private boolean serviceRunning = false;
     private Button sortRel, sortDate, sortViews, sortLikes;
     private String searchSort = "relevance";
@@ -293,35 +303,21 @@ public class MainActivity extends Activity {
         themeBtn.setBackground(tbg);
         themeBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                dark = !dark;
-                prefs.edit().putBoolean("dark", dark).apply();
-                saveSearchState();
-                if (inSubPage) {
-                    SAVED_SUB_STACK = new java.util.ArrayList<String[]>();
-                    for (int si = 0; si < subDesc.size(); si++) {
-                        SAVED_SUB_STACK.add(subDesc.get(si));
+                if (themeAnimating) return;
+                // 必须在旋转动画开始前截图并记录按钮坐标：旋转后 getLocationOnScreen 会带矩阵误差
+                if (inlinePlayer == null) beginThemeSnapshot(root, themeBtn);
+                else THEME_SNAP = null;
+                themeAnimating = true;
+                animateThemeIconOut(themeBtn, new Runnable() {
+                    public void run() {
+                        themeAnimating = false;
+                        THEME_IN_ANIM = true;
+                        doThemeSwitch(root, themeBtn);
                     }
-                    SAVED_SUB = subKind;
-                    SAVED_DETAIL = currentDetail;
-                    SAVED_POS = 0;
-                    if (inlinePlayer != null) {
-                        SAVED_SUB = "video";
-                        try { SAVED_POS = inlinePlayer.getCurrentPosition(); } catch (Throwable e) { }
-                        try { inlinePlayer.release(); } catch (Throwable e) { }
-                        inlinePlayer = null;
-                    }
-                    if ("author".equals(SAVED_SUB)) {
-                        SAVED_AUTHOR_ID = lastAuthorId;
-                        SAVED_AUTHOR_NAME = lastAuthorName;
-                        SAVED_AUTHOR_AVATAR = lastAuthorAvatar;
-                    }
-                } else {
-                    SAVED_SUB = null;
-                }
-                KEEP_UI_STATE = true;
-                recreate();
+                });
             }
         });
+        // 实际切换逻辑见 doThemeSwitch()
 
         FrameLayout content = new FrameLayout(this);
 
@@ -603,6 +599,253 @@ public class MainActivity extends Activity {
         setLabels();
         prefillFromClipboard();
         resolveCloudflareAsync();
+        handleShareIntent(getIntent());
+        playThemeReveal(root, themeBtn);
+        if (THEME_IN_ANIM) {
+            THEME_IN_ANIM = false;
+            animateThemeIconIn(themeBtn);
+        }
+    }
+
+    /** 旧图标快速转出（约 110ms），结束后立即切换，让全屏揭示不受拖慢 */
+    private void animateThemeIconOut(final ImageButton btn, final Runnable onDone) {
+        int newRes = 0;
+        try {
+            newRes = getResources().getIdentifier(!dark ? "ic_sun" : "ic_moon",
+                    "drawable", getPackageName());
+        } catch (Throwable e) { }
+        if (btn == null || !btn.isAttachedToWindow()) { if (onDone != null) onDone.run(); return; }
+        final int res = newRes;
+        ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+        a.setDuration(110);
+        a.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            public void onAnimationUpdate(ValueAnimator an) {
+                float k = (Float) an.getAnimatedValue();
+                btn.setRotation(-90f * k);
+                btn.setAlpha(1f - k);
+                float sc = 1f - 0.16f * k;
+                btn.setScaleX(sc);
+                btn.setScaleY(sc);
+            }
+        });
+        a.addListener(new AnimatorListenerAdapter() {
+            public void onAnimationEnd(Animator an) {
+                try { if (res != 0) btn.setImageResource(res); } catch (Throwable e) { }
+                if (onDone != null) onDone.run();
+            }
+        });
+        a.start();
+    }
+
+    /** 新图标转入：与全屏揭示同时进行 */
+    private void animateThemeIconIn(final ImageButton btn) {
+        if (btn == null) return;
+        btn.setRotation(90f);
+        btn.setAlpha(0f);
+        btn.setScaleX(0.84f);
+        btn.setScaleY(0.84f);
+        ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+        a.setDuration(300);
+        a.setInterpolator(new android.view.animation.OvershootInterpolator(1.5f));
+        a.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            public void onAnimationUpdate(ValueAnimator an) {
+                float k = (Float) an.getAnimatedValue();
+                btn.setRotation(90f * (1f - k));
+                btn.setAlpha(Math.min(1f, k * 1.4f));
+                float sc = 0.84f + 0.16f * k;
+                btn.setScaleX(sc);
+                btn.setScaleY(sc);
+            }
+        });
+        a.addListener(new AnimatorListenerAdapter() {
+            public void onAnimationEnd(Animator an) {
+                btn.setRotation(0f);
+                btn.setAlpha(1f);
+                btn.setScaleX(1f);
+                btn.setScaleY(1f);
+            }
+        });
+        a.start();
+    }
+
+    private void doThemeSwitch(View rootView, View themeBtn) {
+        if (inlinePlayer == null && THEME_SNAP == null) beginThemeSnapshot(rootView, themeBtn);
+        dark = !dark;
+        prefs.edit().putBoolean("dark", dark).apply();
+        saveSearchState();
+        if (inSubPage) {
+            SAVED_SUB_STACK = new java.util.ArrayList<String[]>();
+            for (int si = 0; si < subDesc.size(); si++) {
+                SAVED_SUB_STACK.add(subDesc.get(si));
+            }
+            SAVED_SUB = subKind;
+            SAVED_DETAIL = currentDetail;
+            SAVED_POS = 0;
+            if (inlinePlayer != null) {
+                SAVED_SUB = "video";
+                try { SAVED_POS = inlinePlayer.getCurrentPosition(); } catch (Throwable e) { }
+                try { inlinePlayer.release(); } catch (Throwable e) { }
+                inlinePlayer = null;
+            }
+            if ("author".equals(SAVED_SUB)) {
+                SAVED_AUTHOR_ID = lastAuthorId;
+                SAVED_AUTHOR_NAME = lastAuthorName;
+                SAVED_AUTHOR_AVATAR = lastAuthorAvatar;
+            }
+        } else {
+            SAVED_SUB = null;
+        }
+        KEEP_UI_STATE = true;
+        recreate();
+    }
+
+    private void beginThemeSnapshot(View rootView, View btn) {
+        if (rootView == null || btn == null) return;
+        int w = rootView.getWidth(), h = rootView.getHeight();
+        if (w <= 0 || h <= 0) return;
+        try {
+            Bitmap bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bm);
+            rootView.draw(c);
+            THEME_SNAP = bm;
+            // 记屏幕坐标：点击瞬间按钮尚未旋转，getLocationOnScreen 才准确
+            int[] b = new int[2];
+            btn.getLocationOnScreen(b);
+            THEME_OX = b[0] + btn.getWidth() / 2;
+            THEME_OY = b[1] + btn.getHeight() / 2;
+        } catch (Throwable e) {
+            THEME_SNAP = null;
+        }
+    }
+
+    /** 把旧主题的截图盖在最上层，用圆形裁切从按钮位置收缩揭开新主题 */
+    private void playThemeReveal(final View rootView, final ImageButton btn) {
+        final Bitmap bm = THEME_SNAP;
+        final int ox0 = THEME_OX, oy0 = THEME_OY;
+        THEME_SNAP = null;
+        THEME_OX = -1;
+        THEME_OY = -1;
+        if (bm == null) return;
+        final FrameLayout host;
+        try {
+            host = (FrameLayout) findViewById(android.R.id.content);
+        } catch (Throwable e) {
+            try { bm.recycle(); } catch (Throwable e2) { }
+            return;
+        }
+        if (host == null) { try { bm.recycle(); } catch (Throwable e2) { } return; }
+
+        final ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.FIT_XY);
+        iv.setImageBitmap(bm);
+        host.addView(iv, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        final int[] tries = { 0 };
+        final Runnable reveal = new Runnable() {
+            public void run() {
+                // 必须等根视图完成布局，否则拿到的是 0 尺寸、坐标会整体偏移一个状态栏高度
+                if (rootView == null || rootView.getWidth() <= 0 || rootView.getHeight() <= 0) {
+                    if (tries[0]++ < 60) { host.postDelayed(this, 16); return; }
+                    try { host.removeView(iv); } catch (Throwable e) { }
+                    try { bm.recycle(); } catch (Throwable e) { }
+                    return;
+                }
+                try {
+                    // 截图浮层对齐内容根视图：用屏幕坐标差定位，兼容分屏/嵌套容器/强制边到边
+                    int rw = rootView.getWidth();
+                    int rh = rootView.getHeight();
+                    int[] rr = new int[2];
+                    rootView.getLocationOnScreen(rr);
+                    int[] hh = new int[2];
+                    host.getLocationOnScreen(hh);
+                    int rl = rr[0] - hh[0];
+                    int rt = rr[1] - hh[1];
+                    FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(rw, rh);
+                    ilp.leftMargin = rl;
+                    ilp.topMargin = rt;
+                    iv.setLayoutParams(ilp);
+
+                    // 圆心：点击瞬间的屏幕坐标 → 根视图本地坐标（要减根视图的屏幕位置，不是它的 margin）
+                    int cx = ox0 - rr[0];
+                    int cy = oy0 - rr[1];
+                    boolean ok = ox0 >= 0 && oy0 >= 0;
+                    if (!ok || cx < 0 || cy < 0 || cx > rw || cy > rh) {
+                        if (ok && cx > 0 && cy > 0) {
+                            cx = Math.max(dp(8), Math.min(cx, rw - dp(8)));
+                            cy = Math.max(dp(8), Math.min(cy, rh - dp(8)));
+                        } else {
+                            cx = rw - dp(34);
+                            cy = dp(80);
+                        }
+                    }
+                    double far = Math.hypot(
+                            Math.max(cx, rw - cx),
+                            Math.max(cy, rh - cy));
+                    // 切到白天：新界面（白）从按钮处向外扩张；切到夜晚：旧截图向内收缩
+                    final boolean expandNew = !dark;
+                    View target = expandNew ? rootView : iv;
+                    float from = expandNew ? 0f : (float) far;
+                    float to = expandNew ? (float) far : 0f;
+                    if (expandNew) {
+                        try { host.removeView(iv); } catch (Throwable e) { }
+                        host.addView(iv, 0, ilp);
+                        host.bringChildToFront(rootView);
+                    }
+                    Animator a = ViewAnimationUtils.createCircularReveal(target, cx, cy, from, to);
+                    a.setDuration(460);
+                    a.setInterpolator(new DecelerateInterpolator(1.6f));
+                    a.addListener(new AnimatorListenerAdapter() {
+                        public void onAnimationEnd(Animator an) {
+                            try { host.removeView(iv); } catch (Throwable e) { }
+                            try { bm.recycle(); } catch (Throwable e) { }
+                        }
+                        public void onAnimationCancel(Animator an) {
+                            try { host.removeView(iv); } catch (Throwable e) { }
+                            try { bm.recycle(); } catch (Throwable e) { }
+                        }
+                    });
+                    a.start();
+                } catch (Throwable e) {
+                    try { host.removeView(iv); } catch (Throwable e2) { }
+                    try { bm.recycle(); } catch (Throwable e2) { }
+                }
+            }
+        };
+        host.postDelayed(reveal, 0);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleShareIntent(intent);
+    }
+
+    private void handleShareIntent(Intent it) {
+        if (it == null) return;
+        String s = null;
+        String act = it.getAction();
+        if (Intent.ACTION_SEND.equals(act)) {
+            s = it.getStringExtra(Intent.EXTRA_TEXT);
+            if (s == null) {
+                CharSequence cs = it.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                if (cs != null) s = cs.toString();
+            }
+        } else if (Intent.ACTION_VIEW.equals(act) && it.getData() != null) {
+            s = it.getData().toString();
+        }
+        if (s == null) return;
+        final String id = parseId(s);
+        if (id == null) { toast("没识别出 Iwara 视频链接"); return; }
+        final String url = "https://www.iwara.tv/video/" + id;
+        ui.postDelayed(new Runnable() {
+            public void run() {
+                try { input.setText(url); } catch (Throwable e) { }
+                toast("已识别分享链接，开始下载");
+                try { start(); } catch (Throwable e) { }
+            }
+        }, 350);
     }
 
     @Override
@@ -1854,11 +2097,20 @@ public class MainActivity extends Activity {
         }
 
         public boolean onTouchEvent(MotionEvent e) {
-            if (e.getActionMasked() != MotionEvent.ACTION_UP) return true;
+            int am = e.getActionMasked();
             if (collapse > 0.5f) {
-                animateCollapse(0f);
+                // 收起成圆形时，只有圆内可点；圆外的触摸穿透给下层（如「显示更多」）
+                float ch = dp(50) + (dp(42) - dp(50)) * collapse;
+                float top = (getHeight() - ch) / 2f;
+                float cx = ch / 2f;
+                float cy = top + ch / 2f;
+                float r = ch / 2f + dp(2);
+                boolean inside = Math.hypot(e.getX() - cx, e.getY() - cy) <= r;
+                if (!inside) return false;
+                if (am == MotionEvent.ACTION_UP) animateCollapse(0f);
                 return true;
             }
+            if (am != MotionEvent.ACTION_UP) return true;
             int w = getWidth();
             if (w <= 0) return true;
             int idx = (int) (e.getX() / (w / 5f));
@@ -2771,6 +3023,13 @@ public class MainActivity extends Activity {
     private void showVideoDetail(final VideoItem src) {
         subKind = "video";
         currentDetail = src;
+        // 继续观看：沿用上次播放位置（换主题恢复时已有 inlineSeekStart，优先用它）
+        try {
+            if (inlineSeekStart <= 0 && src != null && src.id != null) {
+                int saved = prefs.getInt("pos_" + src.id, 0);
+                if (saved > 3000) inlineSeekStart = saved;
+            }
+        } catch (Throwable e) { }
         final LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(cBg());
@@ -2996,6 +3255,10 @@ public class MainActivity extends Activity {
         body.addView(fill, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(42)));
 
+        View detTail = new View(this);
+        body.addView(detTail, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(78)));
+        sc.setClipToPadding(false);
         sc.addView(body);
         page.addView(sc, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -3033,6 +3296,7 @@ public class MainActivity extends Activity {
         };
         final String[] local = { null };
         final int[] wantSeek = { inlineSeekStart };
+        final int[] lastSaved = { 0 };
         inlineSeekStart = 0;
 
         final Runnable resolve = new Runnable() {
@@ -3086,9 +3350,17 @@ public class MainActivity extends Activity {
                     if (stage.getParent() == null) return;
                     int dur = p.getDuration();
                     if (dur > 0) {
+                        int cp = p.getCurrentPosition();
                         seek.setMax(dur);
-                        seek.setProgress(p.getCurrentPosition());
-                        timeTv.setText(fmtShort(p.getCurrentPosition()) + "/" + fmtShort(dur));
+                        seek.setProgress(cp);
+                        timeTv.setText(fmtShort(cp) + "/" + fmtShort(dur));
+                        // 继续观看：每 3 秒记一次进度
+                        try {
+                            if (src.id != null && Math.abs(cp - lastSaved[0]) >= 3000) {
+                                lastSaved[0] = cp;
+                                prefs.edit().putInt("pos_" + src.id, cp).apply();
+                            }
+                        } catch (Throwable e) { }
                     }
                     playBtn.setText(p.isPlaying() ? "❚❚" : "▶");
                 } catch (Throwable e) { }
@@ -4041,9 +4313,16 @@ public class MainActivity extends Activity {
         v.addView(sectionLabel("缓存"));
         setCacheText = bodyLabel("");
         v.addView(setCacheText);
+        setStreamCacheText = bodyLabel("");
+        v.addView(setStreamCacheText);
         addRow(v, flatButton("清除缓存", new View.OnClickListener() {
             public void onClick(View x) {
                 clearCacheDialog();
+            }
+        }));
+        addRow(v, flatButton("清理在线视频缓存", new View.OnClickListener() {
+            public void onClick(View x) {
+                clearStreamCache();
             }
         }));
 
@@ -4063,6 +4342,30 @@ public class MainActivity extends Activity {
                             }
                         })
                         .show();
+            }
+        }));
+
+        v.addView(sectionLabel("数据"));
+        addRow(v, flatButton("导出收藏与关注", new View.OnClickListener() {
+            public void onClick(View x) { exportFavorites(); }
+        }));
+        addRow(v, flatButton("从备份导入", new View.OnClickListener() {
+            public void onClick(View x) { importFavorites(); }
+        }));
+
+        v.addView(sectionLabel("网络"));
+        addRow(v, flatButton("网络诊断", new View.OnClickListener() {
+            public void onClick(View x) { networkDiagnose(); }
+        }));
+        addRow(v, flatButton("重新解析加速节点", new View.OnClickListener() {
+            public void onClick(View x) {
+                toast("正在重新解析…");
+                new Thread(new Runnable() {
+                    public void run() {
+                        boolean ok = resolveCloudflare();
+                        toast(ok ? "解析完成，共 " + CF_IPS.length + " 个节点" : "解析失败，继续用内置节点");
+                    }
+                }).start();
             }
         }));
 
@@ -4088,6 +4391,13 @@ public class MainActivity extends Activity {
             public void onClick(View x) { openUrl(REPO_URL); }
         }));
 
+        // 底部留白，最后几行不被胶囊导航挡住
+        View tail = new View(this);
+        v.addView(tail, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(78)));
+        sc.setClipToPadding(false);
+        sc.setPadding(0, 0, 0, 0);
+
         sc.addView(v);
         return sc;
     }
@@ -4095,12 +4405,189 @@ public class MainActivity extends Activity {
     private void refreshSettings() {
         if (setDirText == null) return;
         setDirText.setText(outDir().getAbsolutePath());
-        setCacheText.setText(human(dirSize(getCacheDir())));
+        setCacheText.setText("总缓存：" + human(dirSize(getCacheDir())));
+        if (setStreamCacheText != null) {
+            setStreamCacheText.setText("在线视频缓存：" + human(streamCacheBytes()));
+        }
         setVersionText.setText("当前版本 v" + versionName());
         if (latestTag != null) setLatestText.setText("仓库最新 " + latestTag);
     }
 
+    // ---------- 在线缓存 ----------
+
+    private long streamCacheBytes() {
+        long sum = 0;
+        try {
+            File[] fs = getCacheDir().listFiles();
+            if (fs != null) {
+                for (int i = 0; i < fs.length; i++) {
+                    if (fs[i].getName().startsWith("stream_") && fs[i].isFile()) sum += fs[i].length();
+                }
+            }
+        } catch (Throwable e) { }
+        return sum;
+    }
+
+    private void clearStreamCache() {
+        try {
+            final long before = streamCacheBytes();
+            File[] fs = getCacheDir().listFiles();
+            int n = 0;
+            if (fs != null) {
+                for (int i = 0; i < fs.length; i++) {
+                    if (fs[i].getName().startsWith("stream_") && fs[i].isFile()) {
+                        if (fs[i].delete()) n++;
+                    }
+                }
+            }
+            refreshSettings();
+            toast("已清理 " + n + " 个缓存文件，释放 " + human(before));
+        } catch (Throwable e) {
+            toast("清理失败：" + String.valueOf(e.getMessage()));
+        }
+    }
+
+    // ---------- 收藏 / 关注备份 ----------
+
+    private void exportFavorites() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("app", "iwara-grab");
+            o.put("fav", new JSONArray(prefs.getString("lf_fav", "[]")));
+            o.put("follow", new JSONArray(prefs.getString("lf_follow", "[]")));
+            o.put("exportedAt", new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new java.util.Date()));
+            File dir = outDir();
+            File f = new File(dir, "iwara-fav-" + new SimpleDateFormat("yyyyMMdd-HHmm").format(new java.util.Date()) + ".json");
+            FileOutputStream fo = new FileOutputStream(f);
+            fo.write(o.toString(2).getBytes("UTF-8"));
+            fo.flush();
+            fo.close();
+            toast("已导出到 " + f.getAbsolutePath());
+        } catch (Throwable e) {
+            toast("导出失败：" + String.valueOf(e.getMessage()));
+        }
+    }
+
+    private void importFavorites() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, REQ_IMPORT);
+        } catch (Throwable e) {
+            toast("系统没有文件选择器");
+        }
+    }
+
+    private void doImportFavorites(Uri uri) {
+        try {
+            InputStream in = getContentResolver().openInputStream(uri);
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int r;
+            while ((r = in.read(buf)) > 0) bos.write(buf, 0, r);
+            in.close();
+            String txt = new String(bos.toByteArray(), "UTF-8");
+            JSONObject o = new JSONObject(txt);
+            int nf = mergeJsonArray("lf_fav", o.optJSONArray("fav"));
+            int nw = mergeJsonArray("lf_follow", o.optJSONArray("follow"));
+            toast("导入完成：收藏 +" + nf + "，关注 +" + nw);
+            refreshSettings();
+        } catch (Throwable e) {
+            toast("导入失败：" + String.valueOf(e.getMessage()));
+        }
+    }
+
+    private int mergeJsonArray(String key, JSONArray add) {
+        if (add == null) return 0;
+        try {
+            JSONArray cur = new JSONArray(prefs.getString(key, "[]"));
+            java.util.Set<String> ids = new java.util.HashSet<String>();
+            for (int i = 0; i < cur.length(); i++) {
+                JSONObject o = cur.optJSONObject(i);
+                if (o != null) ids.add(o.optString("id", ""));
+            }
+            int added = 0;
+            for (int i = 0; i < add.length(); i++) {
+                JSONObject o = add.optJSONObject(i);
+                if (o == null) continue;
+                String id = o.optString("id", "");
+                if (id.length() == 0 || ids.contains(id)) continue;
+                ids.add(id);
+                cur.put(o);
+                added++;
+            }
+            prefs.edit().putString(key, cur.toString()).apply();
+            return added;
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+
+    // ---------- 网络诊断 ----------
+
+    private void networkDiagnose() {
+        toast("测试中…");
+        new Thread(new Runnable() {
+            public void run() {
+                StringBuilder sb = new StringBuilder();
+                sb.append("DNS 来源：").append(dnsSource == null ? "内置" : dnsSource).append("\n");
+                sb.append("最近可用 IP：").append(lastGoodIp == null ? "未记录" : lastGoodIp).append("\n");
+                sb.append("候选节点：").append(CF_IPS.length).append(" 个\n");
+                sb.append("—— 实测 ——\n");
+                int okCount = 0;
+                for (int i = 0; i < CF_IPS.length && i < 6 && okCount < 3; i++) {
+                    String res = testHandshake(CF_IPS[i], 443);
+                    if (res.startsWith("OK")) okCount++;
+                    sb.append(CF_IPS[i]).append(":443  ").append(res).append("\n");
+                }
+                if (okCount == 0) {
+                    for (int i = 0; i < CF_IPS.length && i < 2; i++) {
+                        for (int pI = 1; pI < PORTS.length; pI++) {
+                            String res = testHandshake(CF_IPS[i], PORTS[pI]);
+                            if (res.startsWith("OK")) okCount++;
+                            sb.append(CF_IPS[i]).append(":").append(PORTS[pI]).append("  ").append(res).append("\n");
+                        }
+                    }
+                }
+                sb.append(okCount > 0 ? "结论：可用" : "结论：全部失败，点重新解析");
+                final String msg = sb.toString();
+                ui.post(new Runnable() {
+                    public void run() {
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("网络诊断")
+                                .setMessage(msg)
+                                .setPositiveButton("好", null)
+                                .show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private String testHandshake(String ip, int port) {
+        Socket t = null;
+        try {
+            long t0 = System.currentTimeMillis();
+            t = new Socket();
+            t.connect(new java.net.InetSocketAddress(ip, port), 1500);
+            SSLSocket st = (SSLSocket) ((javax.net.ssl.SSLSocketFactory)
+                    javax.net.ssl.SSLSocketFactory.getDefault()).createSocket(t, "www.iwara.tv", port, true);
+            st.startHandshake();
+            long ms = System.currentTimeMillis() - t0;
+            st.close();
+            return "OK " + ms + "ms";
+        } catch (Throwable e) {
+            String m = String.valueOf(e.getMessage());
+            if (m.length() > 40) m = m.substring(0, 40);
+            return "失败 " + m;
+        } finally {
+            if (t != null) { try { t.close(); } catch (Throwable e) { } }
+        }
+    }
+
     private static final int REQ_DIR = 42;
+    private static final int REQ_IMPORT = 43;
 
     private void pickDir() {
         try {
@@ -4117,6 +4604,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_IMPORT) {
+            if (res == RESULT_OK && data != null && data.getData() != null) {
+                doImportFavorites(data.getData());
+            }
+            return;
+        }
         if (req != REQ_DIR) return;
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         String path = treeToPath(data.getData());
@@ -4521,6 +5014,18 @@ public class MainActivity extends Activity {
         go.setBackground(flatBg());
         row.addView(go, new LinearLayout.LayoutParams(dp(76), dp(40)));
         v.addView(row);
+
+        // 最近搜索
+        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.setPadding(0, dp(6), 0, 0);
+        histRow = new LinearLayout(this);
+        histRow.setOrientation(LinearLayout.HORIZONTAL);
+        hs.addView(histRow, new android.widget.HorizontalScrollView.LayoutParams(
+                android.widget.HorizontalScrollView.LayoutParams.WRAP_CONTENT,
+                android.widget.HorizontalScrollView.LayoutParams.WRAP_CONTENT));
+        v.addView(hs);
+        refreshHistory();
 
         LinearLayout modeRow = new LinearLayout(this);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -5175,11 +5680,60 @@ public class MainActivity extends Activity {
         ui.post(new Runnable() { public void run() { toast(msg); } });
     }
 
+    private void refreshHistory() {
+        if (histRow == null) return;
+        histRow.removeAllViews();
+        try {
+            JSONArray a = new JSONArray(prefs.getString("shist", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                final String q = a.optString(i, "");
+                if (q.length() == 0) continue;
+                TextView chip = new TextView(this);
+                chip.setText(q);
+                chip.setTextSize(12);
+                chip.setTextColor(cText2());
+                android.graphics.drawable.GradientDrawable bg = flatBg();
+                bg.setCornerRadius(dp(14));
+                chip.setBackground(bg);
+                chip.setPadding(dp(12), dp(5), dp(12), dp(5));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, dp(30));
+                clp.rightMargin = dp(6);
+                chip.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View x) {
+                        if (searchInput != null) searchInput.setText(q);
+                        doSearch(q, false);
+                    }
+                });
+                histRow.addView(chip, clp);
+            }
+        } catch (Throwable e) { }
+    }
+
+    private void addHistory(String q) {
+        if (q == null) return;
+        q = q.trim();
+        if (q.length() == 0) return;
+        try {
+            JSONArray old = new JSONArray(prefs.getString("shist", "[]"));
+            JSONArray a = new JSONArray();
+            a.put(q);
+            for (int i = 0; i < old.length() && a.length() < 8; i++) {
+                String v = old.optString(i, "");
+                if (v.length() == 0 || v.equals(q)) continue;
+                a.put(v);
+            }
+            prefs.edit().putString("shist", a.toString()).apply();
+            refreshHistory();
+        } catch (Throwable e) { }
+    }
+
     private void doSearch(final String text, final boolean more) {
         if (more) { loadVideos(lastFilter, lastLabel, true); return; }
         final String q = text == null ? "" : text.trim();
         if (q.length() == 0) { toast("先输入点东西"); return; }
         lastQuery = q;
+        addHistory(q);
         toast("搜索中…");
         new Thread(new Runnable() {
             public void run() {
