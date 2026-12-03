@@ -108,6 +108,15 @@ public class MainActivity extends Activity {
     private volatile long updateAssetSize = 0;
     private boolean checkedOnce = false;
     private boolean dark = false;
+    private static boolean KEEP_UI_STATE = false;
+
+    static class SearchState {
+        List<VideoItem> all;
+        int pageIndex, knownTotal, fetchPage;
+        boolean hasMore;
+        String filter, label, query, path, mode, sort, text;
+    }
+    private static SearchState SAVED_SEARCH = null;
     private int cBg() { return dark ? 0xFF121212 : 0xFFF7F5F2; }
     private int cCard() { return dark ? 0xFF1E1E1E : 0xFFFFFFFF; }
     private int cText() { return dark ? 0xFFEDEDED : 0xFF1F1D1B; }
@@ -206,6 +215,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
+        boolean keepState = KEEP_UI_STATE;
+        KEEP_UI_STATE = false;
+        if (!keepState) {
+            prefs.edit().remove("stext").remove("tab").apply();
+        }
         dark = prefs.getBoolean("dark", false);
         setTheme(dark ? android.R.style.Theme_Material_NoActionBar
                 : android.R.style.Theme_Material_Light_NoActionBar);
@@ -244,6 +258,8 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 dark = !dark;
                 prefs.edit().putBoolean("dark", dark).apply();
+                saveSearchState();
+                KEEP_UI_STATE = true;
                 recreate();
             }
         });
@@ -389,13 +405,14 @@ public class MainActivity extends Activity {
         searchMode = prefs.getString("smode", "title");
         searchSort = prefs.getString("ssort", "relevance");
         loadQueue();
-        showTab(prefs.getInt("tab", 0));
-        try {
-            if (prefs.getInt("tab", 0) == 1) {
-                String q = prefs.getString("stext", "");
-                if (q != null && q.trim().length() > 0) doSearch(q, false);
-            }
-        } catch (Throwable e) { }
+        showTab(keepState ? prefs.getInt("tab", 0) : 0);
+        if (keepState) {
+            try {
+                if (prefs.getInt("tab", 0) == 1 && SAVED_SEARCH != null) {
+                    restoreSearchState();
+                }
+            } catch (Throwable e) { }
+        }
 
         pasteBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { pasteFromClipboard(); }
@@ -1476,6 +1493,48 @@ public class MainActivity extends Activity {
         tabBar.addView(tabRank, new LinearLayout.LayoutParams(0, dp(56), 1f));
         tabBar.addView(tabSet, new LinearLayout.LayoutParams(0, dp(56), 1f));
         return tabBar;
+    }
+
+    private void saveSearchState() {
+        try {
+            SearchState st = new SearchState();
+            synchronized (allResults) { st.all = new ArrayList<VideoItem>(allResults); }
+            st.pageIndex = pageIndex;
+            st.knownTotal = knownTotal;
+            st.fetchPage = fetchPage;
+            st.hasMore = hasMore;
+            st.filter = lastFilter;
+            st.label = lastLabel;
+            st.query = lastQuery;
+            st.path = fetchPath;
+            st.mode = searchMode;
+            st.sort = searchSort;
+            st.text = searchInput != null ? searchInput.getText().toString() : "";
+            SAVED_SEARCH = st;
+        } catch (Throwable e) { }
+    }
+
+    private void restoreSearchState() {
+        SearchState st = SAVED_SEARCH;
+        if (st == null) return;
+        synchronized (allResults) {
+            allResults.clear();
+            if (st.all != null) allResults.addAll(st.all);
+        }
+        knownTotal = st.knownTotal;
+        fetchPage = st.fetchPage;
+        hasMore = st.hasMore;
+        lastFilter = st.filter;
+        lastLabel = st.label;
+        lastQuery = st.query;
+        fetchPath = st.path;
+        searchMode = st.mode;
+        searchSort = st.sort;
+        if (searchInput != null) searchInput.setText(st.text);
+        applyModeStyle();
+        applySortStyle();
+        pageIndex = st.pageIndex;
+        showPage(st.pageIndex);
     }
 
     private void showTab(int i) {
@@ -3172,7 +3231,9 @@ public class MainActivity extends Activity {
         SearchAdapter() { data = results; }
         SearchAdapter(List<VideoItem> d) { data = d; }
         public int getCount() { return data.size(); }
-        public Object getItem(int i) { return data.get(i); }
+        public Object getItem(int i) {
+            try { return data.get(i); } catch (Throwable e) { return null; }
+        }
         public long getItemId(int i) { return i; }
 
         public View getView(int pos, View convert, ViewGroup parent) {
@@ -3227,7 +3288,13 @@ public class MainActivity extends Activity {
                 t2 = (TextView) tags[3];
             }
 
-            VideoItem it = data.get(pos);
+            VideoItem it;
+            try {
+                it = data.get(pos);
+            } catch (Throwable e) {
+                return row;   // 列表正在刷新，跳过这一格，避免越界崩溃
+            }
+            if (it == null) return row;
             t1.setText(it.title);
             String d = it.date == null ? "" : it.date.replace("T", " ").replace(".000Z", "");
             if (d.length() > 16) d = d.substring(0, 16);
@@ -3531,6 +3598,22 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private static class Flash {
+        final TextView tv;
+        final Handler h = new Handler(Looper.getMainLooper());
+        final Runnable hide;
+        Flash(TextView t) {
+            tv = t;
+            hide = new Runnable() { public void run() { tv.setVisibility(View.GONE); } };
+        }
+        void show(String s, int ms) {
+            tv.setText(s);
+            tv.setVisibility(View.VISIBLE);
+            h.removeCallbacks(hide);
+            h.postDelayed(hide, ms);
+        }
+    }
+
     private static String fmtTime(int ms) {
         if (ms < 0) ms = 0;
         int sec = ms / 1000;
@@ -3717,6 +3800,20 @@ public class MainActivity extends Activity {
             brp.rightMargin = dp(8);
             chrome.addView(btnRow, brp);
 
+            final ImageButton lockBtn = new ImageButton(this);
+            int lkId = getResources().getIdentifier("ic_unlock", "drawable", getPackageName());
+            if (lkId != 0) lockBtn.setImageResource(lkId);
+            lockBtn.setColorFilter(Color.WHITE);
+            android.graphics.drawable.GradientDrawable lk2 = new android.graphics.drawable.GradientDrawable();
+            lk2.setColor(Color.parseColor("#2E000000"));
+            lk2.setCornerRadius(dp(22));
+            lockBtn.setBackground(lk2);
+            lockBtn.setPadding(dp(9), dp(9), dp(9), dp(9));
+            FrameLayout.LayoutParams lockLp = new FrameLayout.LayoutParams(dp(44), dp(44));
+            lockLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+            lockLp.leftMargin = dp(12);
+            chrome.addView(lockBtn, lockLp);
+
             LinearLayout.LayoutParams qb = new LinearLayout.LayoutParams(dp(52), dp(34));
             qb.rightMargin = dp(6);
             btnRow.addView(qBtn, qb);
@@ -3726,13 +3823,15 @@ public class MainActivity extends Activity {
             btnRow.addView(rotBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
             final boolean[] shown = new boolean[] { true };
+            final boolean[] locked = new boolean[] { false };
             final Runnable applyVis = new Runnable() {
                 public void run() {
-                    int v = shown[0] ? View.VISIBLE : View.GONE;
+                    int v = (!locked[0] && shown[0]) ? View.VISIBLE : View.GONE;
                     ctl.setVisibility(v);
                     rotBtn.setVisibility(v);
                     spdBtn.setVisibility(v);
-                    qBtn.setVisibility(shown[0] && vid != null ? View.VISIBLE : View.GONE);
+                    lockBtn.setVisibility(v);
+                    qBtn.setVisibility(!locked[0] && shown[0] && vid != null ? View.VISIBLE : View.GONE);
                 }
             };
 
@@ -3753,6 +3852,64 @@ public class MainActivity extends Activity {
             shlp.topMargin = dp(18);
             chrome.addView(seekHint, shlp);
 
+            final TextView flashTv = new TextView(this);
+            flashTv.setTextColor(Color.WHITE);
+            flashTv.setTextSize(16);
+            android.graphics.drawable.GradientDrawable fbg = new android.graphics.drawable.GradientDrawable();
+            fbg.setColor(Color.parseColor("#AA000000"));
+            fbg.setCornerRadius(dp(12));
+            flashTv.setBackground(fbg);
+            flashTv.setPadding(dp(18), dp(8), dp(18), dp(8));
+            flashTv.setVisibility(View.GONE);
+            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+            flp.gravity = Gravity.CENTER;
+            chrome.addView(flashTv, flp);
+            final Flash flash = new Flash(flashTv);
+
+            final ImageButton lockShow = new ImageButton(this);
+            int ukId = getResources().getIdentifier("ic_lock", "drawable", getPackageName());
+            if (ukId != 0) lockShow.setImageResource(ukId);
+            lockShow.setColorFilter(Color.WHITE);
+            android.graphics.drawable.GradientDrawable lkbg = new android.graphics.drawable.GradientDrawable();
+            lkbg.setColor(Color.parseColor("#2E000000"));
+            lkbg.setCornerRadius(dp(22));
+            lockShow.setBackground(lkbg);
+            lockShow.setPadding(dp(9), dp(9), dp(9), dp(9));
+            lockShow.setVisibility(View.GONE);
+            FrameLayout.LayoutParams lklp = new FrameLayout.LayoutParams(dp(44), dp(44));
+            lklp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+            lklp.leftMargin = dp(12);
+            chrome.addView(lockShow, lklp);
+
+            lockBtn.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    locked[0] = true;
+                    shown[0] = false;
+                    applyVis.run();
+                    lockBtn.setVisibility(View.GONE);
+                    lockShow.setVisibility(View.VISIBLE);
+                    flash.show("已锁定", 700);
+                }
+            });
+            lockShow.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    locked[0] = false;
+                    lockShow.setVisibility(View.GONE);
+                    shown[0] = true;
+                    locked[0] = false;
+                    applyVis.run();
+                    lockBtn.setVisibility(View.VISIBLE);
+                    flash.show("已解锁", 700);
+                }
+            });
+
+            final long[] lastTapTime = new long[] { 0 };
+            final float[] lastTapX = new float[] { 0 };
+            final Runnable singleTap = new Runnable() {
+                public void run() { shown[0] = !shown[0]; applyVis.run(); }
+            };
+
             final float[] downX = new float[] { 0 };
             final float[] downY = new float[] { 0 };
             final int[] basePos = new int[] { 0 };
@@ -3769,9 +3926,36 @@ public class MainActivity extends Activity {
                     } catch (Throwable e) { }
                 }
             };
+            final class Dbl {
+                void fire(float x) {
+                    int w = Math.max(1, chrome.getWidth());
+                    if (x < w / 3f) {
+                        int t = Math.max(0, p.getCurrentPosition() - 5000);
+                        p.seekTo(t);
+                        flash.show("« 5s   " + fmtTime(t), 800);
+                    } else if (x > w * 2 / 3f) {
+                        int dur = Math.max(0, p.getDuration());
+                        int t = Math.min(dur, p.getCurrentPosition() + 5000);
+                        p.seekTo(t);
+                        flash.show(fmtTime(t) + "   5s »", 800);
+                    } else {
+                        if (p.isPlaying()) { p.pause(); flash.show("已暂停", 800); }
+                        else { p.start(); flash.show("播放中", 800); }
+                    }
+                }
+            }
+            final Dbl dbl = new Dbl();
+
             chrome.setOnTouchListener(new View.OnTouchListener() {
                 public boolean onTouch(View v, MotionEvent e) {
                     int action = e.getActionMasked();
+                    if (locked[0]) {
+                        if (action == MotionEvent.ACTION_UP) {
+                            lockShow.setVisibility(
+                                    lockShow.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                        }
+                        return true;
+                    }
                     if (action == MotionEvent.ACTION_DOWN) {
                         longFired[0] = false;
                         swSeek[0] = false;
@@ -3820,14 +4004,24 @@ public class MainActivity extends Activity {
                         }
                         if (longFired[0]) {
                             longFired[0] = false;
-                            applySpeed(p.mp, playSpeed);   // 松手恢复原倍速
+                            applySpeed(p.mp, playSpeed);
                         } else {
-                            shown[0] = !shown[0];          // 轻点切换控制条
-                            applyVis.run();
+                            long now = System.currentTimeMillis();
+                            if (now - lastTapTime[0] < 300
+                                    && Math.abs(e.getX() - lastTapX[0]) < dp(90)) {
+                                lastTapTime[0] = 0;
+                                lpHandler.removeCallbacks(singleTap);
+                                dbl.fire(e.getX());
+                            } else {
+                                lastTapTime[0] = now;
+                                lastTapX[0] = e.getX();
+                                lpHandler.postDelayed(singleTap, 280);
+                            }
                         }
                         return true;
                     } else if (action == MotionEvent.ACTION_CANCEL) {
                         lpHandler.removeCallbacks(longPress);
+                        lpHandler.removeCallbacks(singleTap);
                         if (swSeek[0]) {
                             swSeek[0] = false;
                             seekHint.setVisibility(View.GONE);
