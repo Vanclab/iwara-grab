@@ -3819,10 +3819,7 @@ public class MainActivity extends Activity {
 
         sp.list.setAdapter(ad);
         authorSelectBar = buildSelectBar(items, "author");
-        LinearLayout.LayoutParams ablp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ablp.bottomMargin = dp(74);
-        sp.root.addView(authorSelectBar, ablp);
+        sp.root.addView(authorSelectBar);
         sp.list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
             public boolean onItemLongClick(AdapterView<?> p2, View v, int pos, long id) {
                 if (pos < 0 || pos >= items.size()) return false;
@@ -5476,6 +5473,17 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 选择栏浮在胶囊上方；extra 为底部按钮（显示更多/分页）占用的高度，避免压住它们 */
+    private void placeSelectBar(LinearLayout bar, int extraBottomDp) {
+        if (bar == null) return;
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(8);
+        lp.rightMargin = dp(8);
+        lp.bottomMargin = dp(70 + extraBottomDp);
+        bar.setLayoutParams(lp);
+    }
+
     private LinearLayout buildSelectBar(final List<VideoItem> data, final String scope) {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -5488,12 +5496,7 @@ public class MainActivity extends Activity {
         bar.setBackground(sbbg);
         bar.setElevation(dp(6));
         bar.setPadding(dp(4), dp(4), dp(4), dp(4));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        blp.leftMargin = dp(8);
-        blp.rightMargin = dp(8);
-        blp.bottomMargin = dp(64);
-        bar.setLayoutParams(blp);
+        placeSelectBar(bar, 0);
 
         final TextView count = new TextView(this);
         count.setTextSize(12);
@@ -5573,6 +5576,11 @@ public class MainActivity extends Activity {
         if (authorSelectCount != null) authorSelectCount.setText(t);
         if (authorSelectBar != null) authorSelectBar.setVisibility(
                 selecting && "author".equals(selScope) ? View.VISIBLE : View.GONE);
+        boolean moreShown = rankMore != null && rankMore.getVisibility() == View.VISIBLE;
+        placeSelectBar(rankSelectBar, moreShown ? 46 : 0);
+        boolean pagerShown = pagerBar != null && pagerBar.getVisibility() == View.VISIBLE;
+        placeSelectBar(selectBar, pagerShown ? 46 : 0);
+        placeSelectBar(authorSelectBar, 0);
         if (authorAdapter != null) authorAdapter.notifyDataSetChanged();
         if (searchAdapter != null) searchAdapter.notifyDataSetChanged();
         if (rankAdapter != null) rankAdapter.notifyDataSetChanged();
