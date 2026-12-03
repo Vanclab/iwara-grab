@@ -68,7 +68,7 @@
 
 ## 安装
 
-下载 [release/iwara-grab-5.7.apk](release/iwara-grab-5.7.apk) 直接安装。
+在 [Releases](https://github.com/Vanclab/iwara-grab/releases) 里下载最新的 APK 直接安装。
 
 - 自签证书，安装时需要允许「未知来源」
 - 最低 Android 6.0（API 23），targetSdk 29
