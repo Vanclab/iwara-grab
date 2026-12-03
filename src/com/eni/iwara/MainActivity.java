@@ -5143,7 +5143,20 @@ public class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setVisibility(View.GONE);
-        bar.setPadding(0, dp(6), 0, 0);
+        // 浮在胶囊导航之上，留出胶囊高度，避免被胶囊遮住点不到
+        android.graphics.drawable.GradientDrawable sbbg = new android.graphics.drawable.GradientDrawable();
+        sbbg.setCornerRadius(dp(14));
+        sbbg.setColor(cCard());
+        sbbg.setStroke(dp(1), dark ? 0xFF3A3A3A : 0xFFE6E0D8);
+        bar.setBackground(sbbg);
+        bar.setElevation(dp(6));
+        bar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.leftMargin = dp(8);
+        blp.rightMargin = dp(8);
+        blp.bottomMargin = dp(64);
+        bar.setLayoutParams(blp);
 
         final TextView count = new TextView(this);
         count.setTextSize(12);
