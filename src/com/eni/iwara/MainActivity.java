@@ -157,8 +157,9 @@ public class MainActivity extends Activity {
     private int cSortSel() { return dark ? 0xFF6E6257 : 0xFFBDB3A6; }
 
     private static final String REPO = "Vanclab/iwara-grab";
-    // 本构建来自 login-dev 分支：更新只认预发布（-dev），master 正式版仍走 releases/latest
-    private static final boolean DEV_CHANNEL = true;
+    // 本构建来自无登录分支：收藏/关注只存本机；更新走正式版通道
+    private static final boolean DEV_CHANNEL = false;
+    private static final boolean ACCOUNT_ENABLED = false;
     private static final String REPO_URL = "https://github.com/Vanclab/iwara-grab";
     private View searchView;
     private EditText searchInput;
@@ -166,6 +167,7 @@ public class MainActivity extends Activity {
     private SearchAdapter searchAdapter;
     private final List<VideoItem> results = new ArrayList<VideoItem>();
     private final Map<String, Bitmap> searchThumbs = new HashMap<String, Bitmap>();
+    private final Map<String, Bitmap> avatarThumbs = new HashMap<String, Bitmap>();
     private int searchPage = 0;
     private final List<VideoItem> allResults = new ArrayList<VideoItem>();
     private int pageIndex = 0;
@@ -1970,7 +1972,122 @@ public class MainActivity extends Activity {
     }
 
     private boolean isLogged() {
-        return authAccess != null && authAccess.length() > 0 && meId != null;
+        return ACCOUNT_ENABLED && authAccess != null && authAccess.length() > 0 && meId != null;
+    }
+
+    // ---------- 本地收藏 / 关注（无登录版本） ----------
+
+    private List<VideoItem> localFavs() {
+        List<VideoItem> out = new ArrayList<VideoItem>();
+        try {
+            JSONArray a = new JSONArray(prefs.getString("lf_fav", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                VideoItem v = new VideoItem();
+                v.id = o.optString("id", "");
+                v.title = o.optString("title", "");
+                v.uploader = o.optString("uploader", "");
+                v.date = o.optString("date", "");
+                v.thumb = o.optString("thumb", "");
+                v.avatar = o.optString("avatar", "");
+                out.add(v);
+            }
+        } catch (Throwable e) { }
+        return out;
+    }
+
+    private void saveLocalFavs(List<VideoItem> list) {
+        try {
+            JSONArray a = new JSONArray();
+            for (int i = 0; i < list.size(); i++) {
+                VideoItem v = list.get(i);
+                JSONObject o = new JSONObject();
+                o.put("id", v.id == null ? "" : v.id);
+                o.put("title", v.title == null ? "" : v.title);
+                o.put("uploader", v.uploader == null ? "" : v.uploader);
+                o.put("date", v.date == null ? "" : v.date);
+                o.put("thumb", v.thumb == null ? "" : v.thumb);
+                o.put("avatar", v.avatar == null ? "" : v.avatar);
+                a.put(o);
+            }
+            prefs.edit().putString("lf_fav", a.toString()).apply();
+        } catch (Throwable e) { }
+    }
+
+    private boolean localIsFav(String id) {
+        if (id == null) return false;
+        List<VideoItem> l = localFavs();
+        for (int i = 0; i < l.size(); i++) if (id.equals(l.get(i).id)) return true;
+        return false;
+    }
+
+    private boolean toggleLocalFav(VideoItem it) {
+        List<VideoItem> l = localFavs();
+        boolean removed = false;
+        for (int i = 0; i < l.size(); i++) {
+            if (it.id.equals(l.get(i).id)) { l.remove(i); removed = true; break; }
+        }
+        if (!removed) l.add(0, it);
+        saveLocalFavs(l);
+        return !removed;
+    }
+
+    private List<String[]> localFollows() {
+        List<String[]> out = new ArrayList<String[]>();
+        try {
+            JSONArray a = new JSONArray(prefs.getString("lf_follow", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                JSONArray r = a.getJSONArray(i);
+                out.add(new String[] { r.optString(0, ""), r.optString(1, ""),
+                        r.optString(2, ""), r.optString(3, "") });
+            }
+        } catch (Throwable e) { }
+        return out;
+    }
+
+    private void saveLocalFollows(List<String[]> list) {
+        try {
+            JSONArray a = new JSONArray();
+            for (int i = 0; i < list.size(); i++) {
+                String[] u = list.get(i);
+                JSONArray r = new JSONArray();
+                r.put(u.length > 0 && u[0] != null ? u[0] : "");
+                r.put(u.length > 1 && u[1] != null ? u[1] : "");
+                r.put(u.length > 2 && u[2] != null ? u[2] : "");
+                r.put(u.length > 3 && u[3] != null ? u[3] : "");
+                a.put(r);
+            }
+            prefs.edit().putString("lf_follow", a.toString()).apply();
+        } catch (Throwable e) { }
+    }
+
+    private boolean localIsFollow(String uid) {
+        if (uid == null) return false;
+        List<String[]> l = localFollows();
+        for (int i = 0; i < l.size(); i++) if (uid.equals(l.get(i)[0])) return true;
+        return false;
+    }
+
+    private boolean toggleLocalFollow(String uid, String name, String username, String avatar) {
+        List<String[]> l = localFollows();
+        boolean removed = false;
+        for (int i = 0; i < l.size(); i++) {
+            if (uid.equals(l.get(i)[0])) { l.remove(i); removed = true; break; }
+        }
+        if (!removed) l.add(0, new String[] { uid, name == null ? "" : name,
+                username == null ? "" : username, avatar == null ? "" : avatar });
+        saveLocalFollows(l);
+        return !removed;
+    }
+
+    private void updateFollowBtn(Button b, boolean followed) {
+        if (b == null) return;
+        b.setText(followed ? "已关注" : "关注");
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setCornerRadius(dp(8));
+        bg.setColor(followed ? (dark ? 0xFF2C2C2C : 0xFFDFDBD5) : cAccent());
+        b.setBackground(bg);
+        b.setTextColor(followed ? cText() : Color.WHITE);
     }
 
     private void needLogin() {
@@ -2081,6 +2198,42 @@ public class MainActivity extends Activity {
         if (accountBox == null) return;
         accountBox.removeAllViews();
 
+        if (!ACCOUNT_ENABLED) {
+            TextView hint = new TextView(this);
+            hint.setText("本版本不需要登录。收藏和关注只保存在这台手机上，"
+                    + "换设备或重装 App 后不会保留。\n视频浏览、下载和播放不受影响。");
+            hint.setTextSize(12);
+            hint.setTextColor(cMuted());
+            hint.setPadding(0, 0, 0, dp(12));
+            accountBox.addView(hint);
+
+            accountBtn("我的收藏（本地 " + localFavs().size() + " 个）")
+                    .setOnClickListener(new View.OnClickListener() {
+                        public void onClick(View x) { openLocalFavorites(); }
+                    });
+            accountBtn("我的关注（本地 " + localFollows().size() + " 个）")
+                    .setOnClickListener(new View.OnClickListener() {
+                        public void onClick(View x) { openLocalFollowing(); }
+                    });
+            accountBtn("清除本地收藏与关注").setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) {
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("清除本地数据")
+                            .setMessage("会清空本机保存的收藏和关注列表，不可恢复。")
+                            .setNegativeButton("取消", null)
+                            .setPositiveButton("清除", new DialogInterface.OnClickListener() {
+                                public void onClick(DialogInterface d, int w) {
+                                    prefs.edit().remove("lf_fav").remove("lf_follow").apply();
+                                    refreshAccount();
+                                    toast("已清除");
+                                }
+                            })
+                            .show();
+                }
+            });
+            return;
+        }
+
         if (isLogged()) {
             TextView who = new TextView(this);
             who.setText("已登录：" + (meName == null ? "" : meName)
@@ -2189,6 +2342,9 @@ public class MainActivity extends Activity {
                         else if (w == 2) {
                             input.setText("https://www.iwara.tv/video/" + it.id);
                             showTab(0);
+                        } else if (!ACCOUNT_ENABLED) {
+                            boolean now = toggleLocalFav(it);
+                            toast(now ? "已收藏（仅本地）" : "已取消收藏");
                         } else {
                             likeVideo(it.id);
                         }
@@ -2319,6 +2475,7 @@ public class MainActivity extends Activity {
     }
 
     private void openFavorites() {
+        if (!ACCOUNT_ENABLED) { openLocalFavorites(); return; }
         if (!isLogged()) { needLogin(); return; }
         subKind = "fav";
         final List<VideoItem> items = new ArrayList<VideoItem>();
@@ -2414,7 +2571,98 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void openLocalFavorites() {
+        subKind = "fav";
+        final List<VideoItem> items = localFavs();
+        final SubPage sp = newSubPage("我的收藏（本地）");
+        final SearchAdapter ad = new SearchAdapter(items);
+        sp.list.setAdapter(ad);
+        showSubPage(sp.root, new String[] { "fav" });
+
+        for (int i = 0; i < items.size(); i++) {
+            final VideoItem v = items.get(i);
+            if (v.thumb == null || v.thumb.length() == 0) continue;
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        Bitmap bm = fetchBitmap(v.thumb);
+                        if (bm != null) {
+                            synchronized (searchThumbs) { searchThumbs.put(v.id, bm); }
+                            ui.post(new Runnable() { public void run() { ad.notifyDataSetChanged(); } });
+                        }
+                    } catch (Throwable e) { }
+                }
+            }).start();
+        }
+        sp.tip.setText("共 " + items.size() + " 个，长按可移除");
+
+        sp.list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            public void onItemClick(AdapterView<?> p2, View v, int pos, long id) {
+                if (pos < 0 || pos >= items.size()) return;
+                showVideoDetail(items.get(pos));
+            }
+        });
+        sp.list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            public boolean onItemLongClick(AdapterView<?> p2, View v, final int pos, long id) {
+                if (pos < 0 || pos >= items.size()) return false;
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("移出收藏？")
+                        .setMessage(items.get(pos).title)
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("移除", new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface d, int w) {
+                                List<VideoItem> all = localFavs();
+                                for (int i = 0; i < all.size(); i++) {
+                                    if (items.get(pos).id.equals(all.get(i).id)) { all.remove(i); break; }
+                                }
+                                saveLocalFavs(all);
+                                closeSubPage();
+                                openLocalFavorites();
+                                toast("已移除");
+                            }
+                        })
+                        .show();
+                return true;
+            }
+        });
+    }
+
+    private void openLocalFollowing() {
+        subKind = "follow";
+        final List<String[]> users = localFollows();
+        final SubPage sp = newSubPage("我的关注（本地）");
+        final FollowAdapter uad = new FollowAdapter(users);
+        sp.list.setAdapter(uad);
+        showSubPage(sp.root, new String[] { "follow" });
+        sp.tip.setText("共 " + users.size() + " 个，点一下可查看作品或取消关注");
+        if (users.isEmpty()) sp.tip.setText("还没有关注作者，在视频页点「关注」即可");
+
+        sp.list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            public void onItemClick(AdapterView<?> p2, View v, int pos, long id) {
+                if (pos < 0 || pos >= users.size()) return;
+                final String[] u = users.get(pos);
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(u[1] + (u[2].length() > 0 ? " (@" + u[2] + ")" : ""))
+                        .setItems(new String[] { "查看作品", "取消关注" },
+                                new DialogInterface.OnClickListener() {
+                                    public void onClick(DialogInterface d, int w) {
+                                        if (w == 0) {
+                                            openAuthor(u[0], u[1], u[3].length() == 0 ? null : u[3], u[2]);
+                                        } else {
+                                            toggleLocalFollow(u[0], u[1], u[2], u[3]);
+                                            closeSubPage();
+                                            openLocalFollowing();
+                                            toast("已取消关注");
+                                        }
+                                    }
+                                })
+                        .show();
+            }
+        });
+    }
+
     private void openFollowing() {
+        if (!ACCOUNT_ENABLED) { openLocalFollowing(); return; }
         if (!isLogged()) { needLogin(); return; }
         subKind = "follow";
         final List<String[]> users = new ArrayList<String[]>();
@@ -2981,12 +3229,23 @@ public class MainActivity extends Activity {
 
         if (src.avatar != null) loadAvatar(avImg, src.avatar);
 
-        fav.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) {
-                if (!isLogged()) { needLogin(); return; }
-                toggleFav(src.id, fav, null);
-            }
-        });
+        if (!ACCOUNT_ENABLED) {
+            fav.setText(localIsFav(src.id) ? "已收藏（点击取消）" : "收藏");
+            fav.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) {
+                    boolean now = toggleLocalFav(src);
+                    fav.setText(now ? "已收藏（点击取消）" : "收藏");
+                    toast(now ? "已收藏（仅本地）" : "已取消收藏");
+                }
+            });
+        } else {
+            fav.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) {
+                    if (!isLogged()) { needLogin(); return; }
+                    toggleFav(src.id, fav, null);
+                }
+            });
+        }
 
         // 拉取详情补全标题/作者/日期/收藏状态
         new Thread(new Runnable() {
@@ -3018,7 +3277,18 @@ public class MainActivity extends Activity {
                                 final String auser = authorUser[0];
                                 final String nmFinal = nm;
                                 if (aid != null) {
-                                    if (isLogged()) {
+                                    if (!ACCOUNT_ENABLED) {
+                                        final String unameF = auser;
+                                        followBtn.setText(localIsFollow(aid) ? "已关注" : "关注");
+                                        updateFollowBtn(followBtn, localIsFollow(aid));
+                                        followBtn.setOnClickListener(new View.OnClickListener() {
+                                            public void onClick(View x) {
+                                                boolean now = toggleLocalFollow(aid, nmFinal, unameF, authorAva[0]);
+                                                updateFollowBtn(followBtn, now);
+                                                toast(now ? "已关注（仅本地）" : "已取消关注");
+                                            }
+                                        });
+                                    } else if (isLogged()) {
                                         followBtn.setText(following[0] ? "已关注" : "关注");
                                         followBtn.setOnClickListener(new View.OnClickListener() {
                                             public void onClick(View x) {
@@ -3222,9 +3492,10 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    final Bitmap bm = fetchBitmap(url);
+                    final Bitmap bm = fetchBitmapIn(url, "avatar_net");
                     if (bm == null) return;
                     final Bitmap c = circleCrop(bm);
+                    synchronized (avatarThumbs) { avatarThumbs.put(url, c); }
                     ui.post(new Runnable() {
                         public void run() { iv.setImageBitmap(c); }
                     });
@@ -3358,7 +3629,7 @@ public class MainActivity extends Activity {
             t2.setText("@" + u[2]);
             String au = u.length > 3 ? u[3] : null;
             if (au != null) {
-                Bitmap bm = searchThumbs.get(au);
+                Bitmap bm = avatarThumbs.get(au);
                 if (bm != null) {
                     av.setImageBitmap(bm);
                 } else {
@@ -3374,10 +3645,10 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    final Bitmap raw = fetchBitmap(url);
+                    final Bitmap raw = fetchBitmapIn(url, "avatar_net");
                     if (raw == null) return;
                     final Bitmap c = circleCrop(raw);
-                    synchronized (searchThumbs) { searchThumbs.put(url, c); }
+                    synchronized (avatarThumbs) { avatarThumbs.put(url, c); }
                     ui.post(new Runnable() {
                         public void run() {
                             try {
@@ -3476,6 +3747,12 @@ public class MainActivity extends Activity {
             final boolean[] af = { false };
             afollow.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View x) {
+                    if (!ACCOUNT_ENABLED) {
+                        af[0] = toggleLocalFollow(uid, name, username, avatar);
+                        updateFollowBtn(afollow, af[0]);
+                        toast(af[0] ? "已关注（仅本地）" : "已取消关注");
+                        return;
+                    }
                     if (!isLogged()) { needLogin(); return; }
                     final boolean now = af[0];
                     new Thread(new Runnable() {
@@ -3507,7 +3784,10 @@ public class MainActivity extends Activity {
                 }
             });
 
-            if (isLogged() && username != null && username.length() > 0) {
+            if (!ACCOUNT_ENABLED) {
+                af[0] = localIsFollow(uid);
+                updateFollowBtn(afollow, af[0]);
+            } else if (isLogged() && username != null && username.length() > 0) {
                 new Thread(new Runnable() {
                     public void run() {
                         try {
@@ -3532,7 +3812,7 @@ public class MainActivity extends Activity {
             }
             sp.root.addView(arow, 1, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-            Bitmap hit = searchThumbs.get(avatar);
+            Bitmap hit = avatarThumbs.get(avatar);
             if (hit != null) av.setImageBitmap(hit);
             else loadAvatarInto(av, avatar, ad);
         }
@@ -3756,9 +4036,7 @@ public class MainActivity extends Activity {
         v.addView(setCacheText);
         addRow(v, flatButton("清除缓存", new View.OnClickListener() {
             public void onClick(View x) {
-                clearCache();
-                refreshSettings();
-                toast("缓存已清");
+                clearCacheDialog();
             }
         }));
 
@@ -4102,6 +4380,65 @@ public class MainActivity extends Activity {
         File[] kids = f.listFiles();
         if (kids != null) for (int i = 0; i < kids.length; i++) total += dirSize(kids[i]);
         return total;
+    }
+
+    private void clearCacheDialog() {
+        final String[] names = { "封面缩略图", "作者头像", "排行列表", "收藏列表", "关注列表", "下载临时文件" };
+        final boolean[] checked = { true, true, true, true, true, true };
+        new AlertDialog.Builder(this)
+                .setTitle("清除范围")
+                .setMultiChoiceItems(names, checked, new DialogInterface.OnMultiChoiceClickListener() {
+                    public void onClick(DialogInterface d, int which, boolean isChecked) {
+                        checked[which] = isChecked;
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清除", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        clearSelected(checked);
+                        refreshSettings();
+                        toast("已按选择清除");
+                    }
+                })
+                .show();
+    }
+
+    private void clearSelected(boolean[] c) {
+        try {
+            if (c[0]) {
+                deleteRec(new File(getCacheDir(), "thumbs_net"));
+                synchronized (searchThumbs) { searchThumbs.clear(); }
+            }
+            if (c[1]) {
+                deleteRec(new File(getCacheDir(), "avatar_net"));
+                synchronized (avatarThumbs) { avatarThumbs.clear(); }
+            }
+            if (c[2]) {
+                deleteRec(rankCacheFile("today"));
+                deleteRec(rankCacheFile("week"));
+                deleteRec(rankCacheFile("year"));
+                rankResults.clear();
+            }
+            if (c[3]) prefs.edit().remove("lf_fav").apply();
+            if (c[4]) prefs.edit().remove("lf_follow").apply();
+            if (c[5]) {
+                File cd = getCacheDir();
+                File[] kids = cd.listFiles();
+                if (kids != null) {
+                    for (int i = 0; i < kids.length; i++) {
+                        String nm = kids[i].getName();
+                        if (nm.startsWith("stream_")) deleteRec(kids[i]);
+                    }
+                }
+            }
+            ui.post(new Runnable() {
+                public void run() {
+                    try { adapter.notifyDataSetChanged(); } catch (Throwable e) { }
+                    try { searchAdapter.notifyDataSetChanged(); } catch (Throwable e) { }
+                    refreshAccount();
+                }
+            });
+        } catch (Throwable e) { }
     }
 
     private void clearCache() {
@@ -5310,8 +5647,12 @@ public class MainActivity extends Activity {
     }
 
     private Bitmap fetchBitmap(String url) throws Exception {
+        return fetchBitmapIn(url, "thumbs_net");
+    }
+
+    private Bitmap fetchBitmapIn(String url, String dirName) throws Exception {
         // 先查本地封面缓存，重开 App 也不用重新下载
-        File dir = new File(getCacheDir(), "thumbs_net");
+        File dir = new File(getCacheDir(), dirName);
         dir.mkdirs();
         File cache = new File(dir, sha1(url).substring(0, 32) + ".jpg");
         if (cache.exists() && cache.length() > 0) {
