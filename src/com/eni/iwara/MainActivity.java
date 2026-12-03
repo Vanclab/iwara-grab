@@ -231,6 +231,10 @@ public class MainActivity extends Activity {
     private int activeWorkers = 0;
     private final Set<String> selectedIds = new HashSet<String>();
     private boolean selecting = false;
+    private LinearLayout authorSelectBar;
+    private TextView authorSelectCount;
+    private SearchAdapter authorAdapter;
+    private List<VideoItem> authorItems;
     private LinearLayout selectBar, pagerBar;
     private TextView selectCount;
     private NotificationManager nm = null;
@@ -516,7 +520,8 @@ public class MainActivity extends Activity {
                                     if ("fav".equals(kind)) openFavorites();
                                     else if ("follow".equals(kind)) openFollowing();
                                     else if ("author".equals(kind) && d.length > 1) {
-                                        openAuthor(d[1], d[2], d[3] == null || d[3].length() == 0 ? null : d[3]);
+                                        openAuthor(d[1], d[2], d[3] == null || d[3].length() == 0 ? null : d[3],
+                                                d.length > 4 ? d[4] : null);
                                     } else if ("video".equals(kind) && d.length > 1) {
                                         VideoItem vv = new VideoItem();
                                         vv.id = d[1];
@@ -1968,6 +1973,17 @@ public class MainActivity extends Activity {
         return authAccess != null && authAccess.length() > 0 && meId != null;
     }
 
+    private void needLogin() {
+        new AlertDialog.Builder(this)
+                .setTitle("请先登录")
+                .setMessage("登录后才能收藏、关注和点赞。账号密码只用于换取 token，不会存在本地。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("去登录", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { showTab(3); }
+                })
+                .show();
+    }
+
     private void doLogin(final String email, final String pw) {
         if (email.length() == 0 || pw.length() == 0) { toast("邮箱和密码都要填"); return; }
         toast("登录中…");
@@ -2165,38 +2181,24 @@ public class MainActivity extends Activity {
     private void videoOptions(final VideoItem it) {
         final AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle(it.title);
-        if (isLogged()) {
-            b.setItems(new String[] { "下载到本地", "在线看", "填入主页输入框", "点赞 / 取消点赞" },
-                    new DialogInterface.OnClickListener() {
-                        public void onClick(DialogInterface d, int w) {
-                            if (w == 0) { enqueue(it.id, it.title); showTab(0); }
-                            else if (w == 1) { startOnlineId(it.id); }
-                            else if (w == 2) {
-                                input.setText("https://www.iwara.tv/video/" + it.id);
-                                showTab(0);
-                            } else {
-                                likeVideo(it.id);
-                            }
+        b.setItems(new String[] { "下载到本地", "在线看", "填入主页输入框", "点赞 / 取消点赞" },
+                new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        if (w == 0) { enqueue(it.id, it.title); showTab(0); }
+                        else if (w == 1) { startOnlineId(it.id); }
+                        else if (w == 2) {
+                            input.setText("https://www.iwara.tv/video/" + it.id);
+                            showTab(0);
+                        } else {
+                            likeVideo(it.id);
                         }
-                    });
-        } else {
-            b.setItems(new String[] { "下载到本地", "在线看", "填入主页输入框" },
-                    new DialogInterface.OnClickListener() {
-                        public void onClick(DialogInterface d, int w) {
-                            if (w == 0) { enqueue(it.id, it.title); showTab(0); }
-                            else if (w == 1) { startOnlineId(it.id); }
-                            else {
-                                input.setText("https://www.iwara.tv/video/" + it.id);
-                                showTab(0);
-                            }
-                        }
-                    });
-        }
+                    }
+                });
         b.show();
     }
 
     private void likeVideo(final String id) {
-        if (!isLogged()) { toast("先登录"); return; }
+        if (!isLogged()) { needLogin(); return; }
         toast("处理中…");
         new Thread(new Runnable() {
             public void run() {
@@ -2317,7 +2319,7 @@ public class MainActivity extends Activity {
     }
 
     private void openFavorites() {
-        if (!isLogged()) { toast("先登录"); return; }
+        if (!isLogged()) { needLogin(); return; }
         subKind = "fav";
         final List<VideoItem> items = new ArrayList<VideoItem>();
         final int[] page = { 0 };
@@ -2413,7 +2415,7 @@ public class MainActivity extends Activity {
     }
 
     private void openFollowing() {
-        if (!isLogged()) { toast("先登录"); return; }
+        if (!isLogged()) { needLogin(); return; }
         subKind = "follow";
         final List<String[]> users = new ArrayList<String[]>();
         final int[] page = { 0 };
@@ -2496,7 +2498,7 @@ public class MainActivity extends Activity {
                                 new DialogInterface.OnClickListener() {
                                     public void onClick(DialogInterface d, int w) {
                                         if (w == 0) {
-                                            openAuthor(u[0], u[1], u.length > 3 ? u[3] : null);
+                                            openAuthor(u[0], u[1], u.length > 3 ? u[3] : null, u[2]);
                                         } else {
                                             unfollow(u[0]);
                                         }
@@ -2697,7 +2699,7 @@ public class MainActivity extends Activity {
         followBtn.setMinimumWidth(0);
         followBtn.setMinHeight(0);
         followBtn.setMinimumHeight(0);
-        followBtn.setVisibility(View.GONE);
+        followBtn.setVisibility(View.VISIBLE);
         arow.addView(followBtn, new LinearLayout.LayoutParams(dp(72), dp(34)));
 
         body.addView(arow);
@@ -2710,7 +2712,7 @@ public class MainActivity extends Activity {
         body.addView(stats);
 
         final Button fav = new Button(this);
-        styleFlat(fav, isLogged() ? "收藏" : "收藏（需登录）", 15);
+        styleFlat(fav, "收藏", 15);
         fav.setTextColor(cText());
         fav.setBackground(flatBg());
         fav.setAllCaps(false);
@@ -2979,11 +2981,12 @@ public class MainActivity extends Activity {
 
         if (src.avatar != null) loadAvatar(avImg, src.avatar);
 
-        if (isLogged()) {
-            fav.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View x) { toggleFav(src.id, fav, null); }
-            });
-        }
+        fav.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                if (!isLogged()) { needLogin(); return; }
+                toggleFav(src.id, fav, null);
+            }
+        });
 
         // 拉取详情补全标题/作者/日期/收藏状态
         new Thread(new Runnable() {
@@ -3016,7 +3019,6 @@ public class MainActivity extends Activity {
                                 final String nmFinal = nm;
                                 if (aid != null) {
                                     if (isLogged()) {
-                                        followBtn.setVisibility(View.VISIBLE);
                                         followBtn.setText(following[0] ? "已关注" : "关注");
                                         followBtn.setOnClickListener(new View.OnClickListener() {
                                             public void onClick(View x) {
@@ -3051,9 +3053,42 @@ public class MainActivity extends Activity {
                                             }
                                         });
                                     }
+                                    followBtn.setOnClickListener(new View.OnClickListener() {
+                                        public void onClick(View x) {
+                                            if (!isLogged()) { needLogin(); return; }
+                                            final boolean now = following[0];
+                                            new Thread(new Runnable() {
+                                                public void run() {
+                                                    try {
+                                                        apiJson(now ? "DELETE" : "POST",
+                                                                "/user/" + aid + "/followers",
+                                                                now ? null : "{}", authAccess);
+                                                        following[0] = !now;
+                                                        final boolean f = following[0];
+                                                        ui.post(new Runnable() {
+                                                            public void run() {
+                                                                followBtn.setText(f ? "已关注" : "关注");
+                                                                android.graphics.drawable.GradientDrawable b2 =
+                                                                        new android.graphics.drawable.GradientDrawable();
+                                                                b2.setCornerRadius(dp(8));
+                                                                b2.setColor(f ? (dark ? 0xFF2C2C2C : 0xFFDFDBD5) : cAccent());
+                                                                followBtn.setBackground(b2);
+                                                                followBtn.setTextColor(f ? cText() : Color.WHITE);
+                                                                toast(f ? "已关注" : "已取关");
+                                                            }
+                                                        });
+                                                    } catch (final Throwable e) {
+                                                        ui.post(new Runnable() {
+                                                            public void run() { toast("操作失败：" + String.valueOf(e.getMessage())); }
+                                                        });
+                                                    }
+                                                }
+                                            }).start();
+                                        }
+                                    });
                                     arow.setOnClickListener(new View.OnClickListener() {
                                         public void onClick(View x) {
-                                            openAuthor(aid, nmFinal, authorAva[0]);
+                                            openAuthor(aid, nmFinal, authorAva[0], auser);
                                         }
                                     });
                                     arow.setOnLongClickListener(new View.OnLongClickListener() {
@@ -3359,13 +3394,21 @@ public class MainActivity extends Activity {
     private String lastAuthorId, lastAuthorName, lastAuthorAvatar;
 
     private void openAuthor(final String uid, final String name, final String avatar) {
+        openAuthor(uid, name, avatar, null);
+    }
+
+    private void openAuthor(final String uid, final String name, final String avatar, final String username) {
         subKind = "author";
         lastAuthorId = uid;
         lastAuthorName = name;
         lastAuthorAvatar = avatar;
         final SubPage sp = newSubPage(name);
         final List<VideoItem> items = new ArrayList<VideoItem>();
+        authorItems = items;
         final SearchAdapter ad = new SearchAdapter(items);
+        authorAdapter = ad;
+        selecting = false;
+        selectedIds.clear();
 
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
@@ -3410,7 +3453,83 @@ public class MainActivity extends Activity {
             nm.setTextSize(14);
             nm.setTextColor(cText2());
             nm.setPadding(dp(10), 0, 0, 0);
-            arow.addView(nm);
+            arow.addView(nm, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            final Button afollow = new Button(this);
+            styleFlat(afollow, "关注", 12);
+            afollow.setTextColor(Color.WHITE);
+            android.graphics.drawable.GradientDrawable ab = new android.graphics.drawable.GradientDrawable();
+            ab.setColor(cAccent());
+            ab.setCornerRadius(dp(8));
+            afollow.setBackground(ab);
+            afollow.setAllCaps(false);
+            afollow.setIncludeFontPadding(false);
+            afollow.setPadding(0, 0, 0, 0);
+            afollow.setGravity(Gravity.CENTER);
+            afollow.setMinWidth(0);
+            afollow.setMinimumWidth(0);
+            afollow.setMinHeight(0);
+            afollow.setMinimumHeight(0);
+            arow.addView(afollow, new LinearLayout.LayoutParams(dp(72), dp(32)));
+
+            final boolean[] af = { false };
+            afollow.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) {
+                    if (!isLogged()) { needLogin(); return; }
+                    final boolean now = af[0];
+                    new Thread(new Runnable() {
+                        public void run() {
+                            try {
+                                apiJson(now ? "DELETE" : "POST", "/user/" + uid + "/followers",
+                                        now ? null : "{}", authAccess);
+                                af[0] = !now;
+                                final boolean f2 = af[0];
+                                ui.post(new Runnable() {
+                                    public void run() {
+                                        afollow.setText(f2 ? "已关注" : "关注");
+                                        android.graphics.drawable.GradientDrawable b2 =
+                                                new android.graphics.drawable.GradientDrawable();
+                                        b2.setCornerRadius(dp(8));
+                                        b2.setColor(f2 ? (dark ? 0xFF2C2C2C : 0xFFDFDBD5) : cAccent());
+                                        afollow.setBackground(b2);
+                                        afollow.setTextColor(f2 ? cText() : Color.WHITE);
+                                        toast(f2 ? "已关注" : "已取关");
+                                    }
+                                });
+                            } catch (final Throwable e) {
+                                ui.post(new Runnable() {
+                                    public void run() { toast("操作失败：" + String.valueOf(e.getMessage())); }
+                                });
+                            }
+                        }
+                    }).start();
+                }
+            });
+
+            if (isLogged() && username != null && username.length() > 0) {
+                new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            String pr = apiJson("GET", "/profile/" + username, null, authAccess);
+                            JSONObject uj = new JSONObject(pr).optJSONObject("user");
+                            final boolean fol = uj != null && uj.optBoolean("following", false);
+                            af[0] = fol;
+                            ui.post(new Runnable() {
+                                public void run() {
+                                    afollow.setText(fol ? "已关注" : "关注");
+                                    android.graphics.drawable.GradientDrawable b2 =
+                                            new android.graphics.drawable.GradientDrawable();
+                                    b2.setCornerRadius(dp(8));
+                                    b2.setColor(fol ? (dark ? 0xFF2C2C2C : 0xFFDFDBD5) : cAccent());
+                                    afollow.setBackground(b2);
+                                    afollow.setTextColor(fol ? cText() : Color.WHITE);
+                                }
+                            });
+                        } catch (Throwable e) { }
+                    }
+                }).start();
+            }
             sp.root.addView(arow, 1, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
             Bitmap hit = searchThumbs.get(avatar);
@@ -3419,9 +3538,26 @@ public class MainActivity extends Activity {
         }
 
         sp.list.setAdapter(ad);
+        authorSelectBar = buildSelectBar(items, "author");
+        LinearLayout.LayoutParams ablp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ablp.bottomMargin = dp(74);
+        sp.root.addView(authorSelectBar, ablp);
+        sp.list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            public boolean onItemLongClick(AdapterView<?> p2, View v, int pos, long id) {
+                if (pos < 0 || pos >= items.size()) return false;
+                selecting = true;
+                selScope = "author";
+                String vid = items.get(pos).id;
+                if (selectedIds.contains(vid)) selectedIds.remove(vid);
+                else selectedIds.add(vid);
+                refreshSelection();
+                return true;
+            }
+        });
         subKind = "author";
         showSubPage(sp.root, new String[] { "author", uid, name == null ? "" : name,
-                avatar == null ? "" : avatar });
+                avatar == null ? "" : avatar, username == null ? "" : username });
 
         final String[] sort = { "date" };
         final int[] page = { 0 };
@@ -3515,6 +3651,14 @@ public class MainActivity extends Activity {
         sp.list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             public void onItemClick(AdapterView<?> p2, View v, int pos, long id) {
                 if (pos < 0 || pos >= items.size()) return;
+                if (selecting && "author".equals(selScope)) {
+                    String vid = items.get(pos).id;
+                    if (selectedIds.contains(vid)) selectedIds.remove(vid);
+                    else selectedIds.add(vid);
+                    if (selectedIds.isEmpty()) selecting = false;
+                    refreshSelection();
+                    return;
+                }
                 showVideoDetail(items.get(pos));
             }
         });
@@ -5032,7 +5176,8 @@ public class MainActivity extends Activity {
         bar.addView(cancel, clp);
 
         if ("search".equals(scope)) { selectCount = count; selectBar = bar; }
-        else { rankSelectCount = count; rankSelectBar = bar; }
+        else if ("rank".equals(scope)) { rankSelectCount = count; rankSelectBar = bar; }
+        else { authorSelectCount = count; authorSelectBar = bar; }
 
         all.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) {
@@ -5075,6 +5220,10 @@ public class MainActivity extends Activity {
                 selecting && "search".equals(selScope) ? View.VISIBLE : View.GONE);
         if (rankSelectBar != null) rankSelectBar.setVisibility(
                 selecting && "rank".equals(selScope) ? View.VISIBLE : View.GONE);
+        if (authorSelectCount != null) authorSelectCount.setText(t);
+        if (authorSelectBar != null) authorSelectBar.setVisibility(
+                selecting && "author".equals(selScope) ? View.VISIBLE : View.GONE);
+        if (authorAdapter != null) authorAdapter.notifyDataSetChanged();
         if (searchAdapter != null) searchAdapter.notifyDataSetChanged();
         if (rankAdapter != null) rankAdapter.notifyDataSetChanged();
     }
@@ -5268,7 +5417,8 @@ public class MainActivity extends Activity {
             Bitmap bm = searchThumbs.get(it.id);
             if (bm != null) img.setImageBitmap(bm); else img.setImageDrawable(null);
             boolean showCb = selecting && (data == rankResults
-                    ? "rank".equals(selScope) : "search".equals(selScope));
+                    ? "rank".equals(selScope)
+                    : (data == authorItems ? "author".equals(selScope) : "search".equals(selScope)));
             cb.setVisibility(showCb ? View.VISIBLE : View.GONE);
             cb.setChecked(selectedIds.contains(it.id));
             return row;
