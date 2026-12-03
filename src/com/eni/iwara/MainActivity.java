@@ -100,6 +100,10 @@ public class MainActivity extends Activity {
     private static volatile String lastGoodIp = null;
     private LinearLayout homeView;
     private View settingsView;
+    private View accountView;
+    private View favView, followView;
+    private FrameLayout subHost;
+    private boolean inSubPage = false;
     private TextView setDirText, setCacheText, setVersionText, setLatestText;
     private Button updateBtn;
     private volatile String latestTag = null;
@@ -117,6 +121,10 @@ public class MainActivity extends Activity {
         String filter, label, query, path, mode, sort, text;
     }
     private static SearchState SAVED_SEARCH = null;
+
+    // ---- 账号 ----
+    private String authRefresh, authAccess, meId, meName, meRole;
+    private LinearLayout accountBox;
     private int cBg() { return dark ? 0xFF121212 : 0xFFF7F5F2; }
     private int cCard() { return dark ? 0xFF1E1E1E : 0xFFFFFFFF; }
     private int cText() { return dark ? 0xFFEDEDED : 0xFF1F1D1B; }
@@ -390,9 +398,17 @@ public class MainActivity extends Activity {
         rankingView.setVisibility(View.GONE);
         content.addView(rankingView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        accountView = buildAccount();
+        accountView.setVisibility(View.GONE);
+        content.addView(accountView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         settingsView = buildSettings();
         settingsView.setVisibility(View.GONE);
         content.addView(settingsView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        subHost = new FrameLayout(this);
+        subHost.setVisibility(View.GONE);
+        content.addView(subHost, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         root.addView(content, new LinearLayout.LayoutParams(
@@ -402,6 +418,11 @@ public class MainActivity extends Activity {
 
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
         INSTANCE = this;
+        authRefresh = prefs.getString("auth_refresh", null);
+        authAccess = prefs.getString("auth_access", null);
+        meId = prefs.getString("me_id", null);
+        meName = prefs.getString("me_name", null);
+        meRole = prefs.getString("me_role", null);
         searchMode = prefs.getString("smode", "title");
         searchSort = prefs.getString("ssort", "relevance");
         loadQueue();
@@ -446,6 +467,11 @@ public class MainActivity extends Activity {
 
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
         INSTANCE = this;
+        authRefresh = prefs.getString("auth_refresh", null);
+        authAccess = prefs.getString("auth_access", null);
+        meId = prefs.getString("me_id", null);
+        meName = prefs.getString("me_name", null);
+        meRole = prefs.getString("me_role", null);
         searchMode = prefs.getString("smode", "title");
         searchSort = prefs.getString("ssort", "relevance");
         loadQueue();
@@ -1439,7 +1465,7 @@ public class MainActivity extends Activity {
 
     // ---------- 底部 Tab ----------
 
-    private TabView tabHome, tabSet, tabRank;
+    private TabView tabHome, tabSet, tabRank, tabMe;
 
     private class TabView extends LinearLayout {
         ImageView icon;
@@ -1451,8 +1477,9 @@ public class MainActivity extends Activity {
             setPadding(0, dp(6), 0, dp(4));
 
             icon = new ImageView(MainActivity.this);
-            int id = getResources().getIdentifier("ic_tab_" + (idx == 0 ? "home" : idx == 1 ? "search"
-                    : idx == 2 ? "rank" : "settings"), "drawable", getPackageName());
+            String iconName = idx == 0 ? "home" : idx == 1 ? "search" : idx == 2 ? "rank"
+                    : idx == 3 ? "user" : "settings";
+            int id = getResources().getIdentifier("ic_tab_" + iconName, "drawable", getPackageName());
             if (id != 0) icon.setImageResource(id);
             icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
             addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
@@ -1483,14 +1510,17 @@ public class MainActivity extends Activity {
         tabHome = new TabView(0);
         tabSearch = new TabView(1);
         tabRank = new TabView(2);
-        tabSet = new TabView(3);
+        tabMe = new TabView(3);
+        tabSet = new TabView(4);
         tabHome.label.setText("主页");
         tabSearch.label.setText("搜索");
         tabRank.label.setText("排行");
+        tabMe.label.setText("我的");
         tabSet.label.setText("设置");
         tabBar.addView(tabHome, new LinearLayout.LayoutParams(0, dp(56), 1f));
         tabBar.addView(tabSearch, new LinearLayout.LayoutParams(0, dp(56), 1f));
         tabBar.addView(tabRank, new LinearLayout.LayoutParams(0, dp(56), 1f));
+        tabBar.addView(tabMe, new LinearLayout.LayoutParams(0, dp(56), 1f));
         tabBar.addView(tabSet, new LinearLayout.LayoutParams(0, dp(56), 1f));
         return tabBar;
     }
@@ -1542,18 +1572,537 @@ public class MainActivity extends Activity {
         homeView.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
         searchView.setVisibility(i == 1 ? View.VISIBLE : View.GONE);
         rankingView.setVisibility(i == 2 ? View.VISIBLE : View.GONE);
-        settingsView.setVisibility(i == 3 ? View.VISIBLE : View.GONE);
+        if (accountView != null) accountView.setVisibility(i == 3 ? View.VISIBLE : View.GONE);
+        settingsView.setVisibility(i == 4 ? View.VISIBLE : View.GONE);
         if (tabHome != null) tabHome.setActive(i == 0);
         if (tabSearch != null) tabSearch.setActive(i == 1);
         if (tabRank != null) tabRank.setActive(i == 2);
-        if (tabSet != null) tabSet.setActive(i == 3);
+        if (tabMe != null) tabMe.setActive(i == 3);
+        if (tabSet != null) tabSet.setActive(i == 4);
         if (i == 2) {
             if (rankResults.isEmpty() && !loadRankCache(rankWindow)) runRanking();
         }
         if (i == 3) {
+            refreshAccount();
+        }
+        if (i == 4) {
             refreshSettings();
             if (!checkedOnce) checkUpdate(false);
         }
+    }
+
+    // ---------- 账号 ----------
+
+    private String apiJson(String method, String path, String json, String bearer) throws Exception {
+        Map<String, String> h = new HashMap<String, String>();
+        h.put("Accept", "application/json, text/plain, */*");
+        h.put("Origin", "https://www.iwara.tv");
+        h.put("Referer", "https://www.iwara.tv/");
+        if (json != null) h.put("Content-Type", "application/json");
+        if (bearer != null && bearer.length() > 0) h.put("Authorization", "Bearer " + bearer);
+        Http r = open(method, "https://api.iwara.tv" + path, h, json);
+        try {
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = r.body.read(buf)) > 0) bo.write(buf, 0, n);
+            String out = new String(bo.toByteArray(), "UTF-8");
+            if (r.code == 401) throw new Exception("登录已失效");
+            if (r.code >= 400) {
+                String m = "HTTP " + r.code;
+                try { m = new JSONObject(out).optString("message", m); } catch (Throwable e) { }
+                throw new Exception(m);
+            }
+            return out;
+        } finally {
+            r.close();
+        }
+    }
+
+    private boolean isLogged() {
+        return authAccess != null && authAccess.length() > 0 && meId != null;
+    }
+
+    private void doLogin(final String email, final String pw) {
+        if (email.length() == 0 || pw.length() == 0) { toast("邮箱和密码都要填"); return; }
+        toast("登录中…");
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    String r = apiJson("POST", "/user/login",
+                            "{\"email\":" + JSONObject.quote(email) + ",\"password\":" + JSONObject.quote(pw) + "}", null);
+                    JSONObject j = new JSONObject(r);
+                    String tok = j.optString("token", "");
+                    if (tok.length() == 0) tok = j.optString("accessToken", "");
+                    if (tok.length() == 0) throw new Exception("没有拿到 token");
+                    String ar = apiJson("POST", "/user/token", "{}", tok);
+                    String access = new JSONObject(ar).optString("accessToken", "");
+                    if (access.length() == 0) access = tok;
+                    String me = apiJson("GET", "/user", null, access);
+                    JSONObject mj = new JSONObject(me);
+                    JSONObject u = mj.optJSONObject("user");
+                    String id = u == null ? null : u.optString("id", null);
+                    String nm = u == null ? "" : u.optString("name", "");
+                    String role = u == null ? "" : u.optString("role", "");
+                    if (id == null) throw new Exception("没有取到账号信息");
+                    authRefresh = tok;
+                    authAccess = access;
+                    meId = id;
+                    meName = nm;
+                    meRole = role;
+                    prefs.edit().putString("auth_refresh", tok).putString("auth_access", access)
+                            .putString("me_id", id).putString("me_name", nm).putString("me_role", role).apply();
+                    ui.post(new Runnable() {
+                        public void run() {
+                            refreshAccount();
+                            toast("登录成功：" + meName);
+                        }
+                    });
+                } catch (final Throwable e) {
+                    final String m = String.valueOf(e.getMessage());
+                    ui.post(new Runnable() {
+                        public void run() {
+                            toast("登录失败：" + (m.length() > 40 ? m.substring(0, 40) : m));
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void logout() {
+        authRefresh = null;
+        authAccess = null;
+        meId = null;
+        meName = null;
+        meRole = null;
+        prefs.edit().remove("auth_refresh").remove("auth_access")
+                .remove("me_id").remove("me_name").remove("me_role").apply();
+        refreshAccount();
+        toast("已退出登录");
+    }
+
+    private Button accountBtn(String text) {
+        Button b = new Button(this);
+        styleFlat(b, text, 14);
+        b.setTextColor(cText());
+        b.setBackground(flatBg());
+        b.setAllCaps(false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
+        lp.bottomMargin = dp(8);
+        accountBox.addView(b, lp);
+        return b;
+    }
+
+    private View buildAccount() {
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setPadding(dp(16), dp(20), dp(16), dp(8));
+        v.setBackgroundColor(cBg());
+
+        TextView t = new TextView(this);
+        t.setText("我的");
+        t.setTextSize(22);
+        t.setTextColor(cText());
+        v.addView(t);
+
+        accountBox = new LinearLayout(this);
+        accountBox.setOrientation(LinearLayout.VERTICAL);
+        accountBox.setPadding(0, dp(10), 0, 0);
+        v.addView(accountBox, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        refreshAccount();
+        return v;
+    }
+
+    private void refreshAccount() {
+        if (accountBox == null) return;
+        accountBox.removeAllViews();
+
+        if (isLogged()) {
+            TextView who = new TextView(this);
+            who.setText("已登录：" + (meName == null ? "" : meName)
+                    + (meRole != null && meRole.length() > 0 ? "  ·  " + meRole : ""));
+            who.setTextSize(13);
+            who.setTextColor(cText2());
+            who.setPadding(0, 0, 0, dp(12));
+            accountBox.addView(who);
+
+            accountBtn("我的收藏").setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) { openFavorites(); }
+            });
+            accountBtn("我的关注").setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) { openFollowing(); }
+            });
+            accountBtn("刷新账号信息").setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) { fetchMe(); }
+            });
+            accountBtn("退出登录").setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) { logout(); }
+            });
+            return;
+        }
+
+        TextView hint = new TextView(this);
+        hint.setText("登录后可查看收藏、关注作者与点赞，私有视频也能直接看。\n"
+                + "账号密码只用来换 token，不会存在本地。");
+        hint.setTextSize(12);
+        hint.setTextColor(cMuted());
+        hint.setPadding(0, 0, 0, dp(10));
+        accountBox.addView(hint);
+
+        final EditText email = new EditText(this);
+        email.setHint("邮箱");
+        email.setTextSize(14);
+        email.setSingleLine(true);
+        email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        email.setBackgroundColor(cCard());
+        email.setTextColor(cText());
+        email.setPadding(dp(12), dp(8), dp(12), dp(8));
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
+        elp.bottomMargin = dp(8);
+        accountBox.addView(email, elp);
+
+        final EditText pw = new EditText(this);
+        pw.setHint("密码");
+        pw.setTextSize(14);
+        pw.setSingleLine(true);
+        pw.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        pw.setBackgroundColor(cCard());
+        pw.setTextColor(cText());
+        pw.setPadding(dp(12), dp(8), dp(12), dp(8));
+        accountBox.addView(pw, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44)));
+
+        Button login = new Button(this);
+        styleFlat(login, "登录", 14);
+        login.setTextColor(Color.WHITE);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(cAccent());
+        bg.setCornerRadius(dp(10));
+        login.setBackground(bg);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
+        llp.topMargin = dp(10);
+        accountBox.addView(login, llp);
+        login.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                doLogin(email.getText().toString().trim(), pw.getText().toString());
+            }
+        });
+    }
+
+    private void fetchMe() {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    String me = apiJson("GET", "/user", null, authAccess);
+                    JSONObject u = new JSONObject(me).optJSONObject("user");
+                    if (u != null) {
+                        meName = u.optString("name", meName);
+                        meRole = u.optString("role", meRole);
+                        prefs.edit().putString("me_name", meName).putString("me_role", meRole).apply();
+                    }
+                    ui.post(new Runnable() {
+                        public void run() { refreshAccount(); toast("账号信息已更新"); }
+                    });
+                } catch (final Throwable e) {
+                    ui.post(new Runnable() {
+                        public void run() { toast("刷新失败：" + String.valueOf(e.getMessage())); }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void videoOptions(final VideoItem it) {
+        final AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle(it.title);
+        if (isLogged()) {
+            b.setItems(new String[] { "下载到本地", "在线看", "填入主页输入框", "点赞", "取消点赞" },
+                    new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            if (w == 0) { enqueue(it.id, it.title); showTab(0); }
+                            else if (w == 1) { startOnlineId(it.id); }
+                            else if (w == 2) {
+                                input.setText("https://www.iwara.tv/video/" + it.id);
+                                showTab(0);
+                            } else {
+                                likeVideo(it.id, w == 3);
+                            }
+                        }
+                    });
+        } else {
+            b.setItems(new String[] { "下载到本地", "在线看", "填入主页输入框" },
+                    new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            if (w == 0) { enqueue(it.id, it.title); showTab(0); }
+                            else if (w == 1) { startOnlineId(it.id); }
+                            else {
+                                input.setText("https://www.iwara.tv/video/" + it.id);
+                                showTab(0);
+                            }
+                        }
+                    });
+        }
+        b.show();
+    }
+
+    private void likeVideo(final String id, final boolean like) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    apiJson(like ? "POST" : "DELETE", "/video/" + id + "/like",
+                            like ? "{}" : null, authAccess);
+                    toast(like ? "已点赞" : "已取消点赞");
+                } catch (final Throwable e) {
+                    ui.post(new Runnable() {
+                        public void run() { toast("操作失败：" + String.valueOf(e.getMessage())); }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    static class SubPage {
+        LinearLayout root;
+        ListView list;
+        android.widget.ArrayAdapter<String> ad;
+        TextView tip;
+    }
+
+    private SubPage newSubPage(String title) {
+        SubPage p = new SubPage();
+        p.root = new LinearLayout(this);
+        p.root.setOrientation(LinearLayout.VERTICAL);
+        p.root.setBackgroundColor(cBg());
+        p.root.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+
+        Button back = new Button(this);
+        styleFlat(back, "‹", 20);
+        back.setTextColor(cText());
+        back.setBackground(flatBg());
+        back.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) { closeSubPage(); }
+        });
+        head.addView(back, new LinearLayout.LayoutParams(dp(46), dp(40)));
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(17);
+        t.setTextColor(cText());
+        t.setPadding(dp(10), 0, 0, 0);
+        head.addView(t, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        p.root.addView(head, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(46)));
+
+        p.list = new ListView(this);
+        p.ad = new android.widget.ArrayAdapter<String>(this,
+                android.R.layout.simple_list_item_1, new ArrayList<String>());
+        p.list.setAdapter(p.ad);
+        p.list.setDividerHeight(1);
+        p.root.addView(p.list, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        p.tip = new TextView(this);
+        p.tip.setText("加载中…");
+        p.tip.setTextSize(12);
+        p.tip.setTextColor(cMuted2());
+        p.tip.setPadding(dp(6), dp(6), dp(6), dp(6));
+        p.root.addView(p.tip);
+        return p;
+    }
+
+    private void showSubPage(View v) {
+        subHost.removeAllViews();
+        subHost.addView(v, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        subHost.setVisibility(View.VISIBLE);
+        inSubPage = true;
+    }
+
+    private void closeSubPage() {
+        subHost.removeAllViews();
+        subHost.setVisibility(View.GONE);
+        inSubPage = false;
+        showTab(3);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (inSubPage) { closeSubPage(); return; }
+        super.onBackPressed();
+    }
+
+    private void openFavorites() {
+        if (!isLogged()) { toast("先登录"); return; }
+        final List<VideoItem> items = new ArrayList<VideoItem>();
+        final int[] page = { 0 };
+        final boolean[] busy = { false };
+        final boolean[] done = { false };
+
+        final SubPage sp = newSubPage("我的收藏");
+        showSubPage(sp.root);
+
+        final Runnable loadMore = new Runnable() {
+            public void run() {
+                if (busy[0] || done[0]) return;
+                busy[0] = true;
+                new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            String r = apiJson("GET", "/favorites/videos?page=" + page[0] + "&limit=36",
+                                    null, authAccess);
+                            JSONArray arr = new JSONObject(r).optJSONArray("results");
+                            final List<VideoItem> got = parseItems(arr == null ? new JSONArray() : arr);
+                            if (got.isEmpty()) done[0] = true;
+                            page[0]++;
+                            ui.post(new Runnable() {
+                                public void run() {
+                                    for (int i = 0; i < got.size(); i++) {
+                                        VideoItem v = got.get(i);
+                                        items.add(v);
+                                        String d = v.date == null ? "" : v.date.replace("T", " ").replace(".000Z", "");
+                                        if (d.length() > 16) d = d.substring(0, 16);
+                                        sp.ad.add(v.title + "\n" + (v.uploader == null ? "" : v.uploader) + "  ·  " + d);
+                                    }
+                                    sp.ad.notifyDataSetChanged();
+                                    sp.tip.setText(done[0] ? "没有更多了，共 " + items.size() + " 条"
+                                            : "共 " + items.size() + " 条，滚到底继续加载");
+                                }
+                            });
+                        } catch (final Throwable e) {
+                            ui.post(new Runnable() {
+                                public void run() { sp.tip.setText("加载失败：" + String.valueOf(e.getMessage())); }
+                            });
+                        } finally {
+                            busy[0] = false;
+                        }
+                    }
+                }).start();
+            }
+        };
+        loadMore.run();
+
+        sp.list.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            public void onScrollStateChanged(android.widget.AbsListView v, int st) { }
+            public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
+                if (first + visible >= total - 3) loadMore.run();
+            }
+        });
+        sp.list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
+                if (pos < 0 || pos >= items.size()) return;
+                videoOptions(items.get(pos));
+            }
+        });
+    }
+
+    private void openFollowing() {
+        if (!isLogged()) { toast("先登录"); return; }
+        final List<String[]> users = new ArrayList<String[]>();
+        final int[] page = { 0 };
+        final boolean[] done = { false };
+        final boolean[] busy = { false };
+
+        final SubPage sp = newSubPage("我的关注");
+        showSubPage(sp.root);
+
+        final Runnable loadMore = new Runnable() {
+            public void run() {
+                if (busy[0] || done[0]) return;
+                busy[0] = true;
+                new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            String r = apiJson("GET", "/user/" + meId + "/following?page=" + page[0] + "&limit=36",
+                                    null, authAccess);
+                            JSONArray arr = new JSONObject(r).optJSONArray("results");
+                            final int n = arr == null ? 0 : arr.length();
+                            final List<String[]> fresh = new ArrayList<String[]>();
+                            for (int i = 0; i < n; i++) {
+                                JSONObject o = arr.getJSONObject(i);
+                                JSONObject u = o.optJSONObject("user");
+                                if (u == null) u = o;
+                                String uid = u.optString("id", "");
+                                if (uid.length() == 0) continue;
+                                fresh.add(new String[] { uid, u.optString("name", ""), u.optString("username", "") });
+                            }
+                            if (n == 0) done[0] = true;
+                            page[0]++;
+                            ui.post(new Runnable() {
+                                public void run() {
+                                    for (int i = 0; i < fresh.size(); i++) {
+                                        String[] u = fresh.get(i);
+                                        users.add(u);
+                                        sp.ad.add(u[1] + "\n@" + u[2]);
+                                    }
+                                    sp.ad.notifyDataSetChanged();
+                                    sp.tip.setText("共 " + users.size() + " 个，点一下可查看作品或取关");
+                                }
+                            });
+                        } catch (final Throwable e) {
+                            ui.post(new Runnable() {
+                                public void run() { sp.tip.setText("加载失败：" + String.valueOf(e.getMessage())); }
+                            });
+                        } finally {
+                            busy[0] = false;
+                        }
+                    }
+                }).start();
+            }
+        };
+        loadMore.run();
+
+        sp.list.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            public void onScrollStateChanged(android.widget.AbsListView v, int st) { }
+            public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
+                if (first + visible >= total - 3) loadMore.run();
+            }
+        });
+        sp.list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
+                if (pos < 0 || pos >= users.size()) return;
+                final String[] u = users.get(pos);
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(u[1] + " (@" + u[2] + ")")
+                        .setItems(new String[] { "查看作品", "取关" },
+                                new DialogInterface.OnClickListener() {
+                                    public void onClick(DialogInterface d, int w) {
+                                        if (w == 0) {
+                                            closeSubPage();
+                                            loadVideos("user=" + u[0] + "&sort=date", "作者 " + u[1], false);
+                                            showTab(1);
+                                        } else {
+                                            unfollow(u[0]);
+                                        }
+                                    }
+                                })
+                        .show();
+            }
+        });
+    }
+
+    private void unfollow(final String uid) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    apiJson("DELETE", "/user/" + uid + "/followers", null, authAccess);
+                    toast("已取关");
+                } catch (final Throwable e) {
+                    ui.post(new Runnable() {
+                        public void run() { toast("取关失败：" + String.valueOf(e.getMessage())); }
+                    });
+                }
+            }
+        }).start();
     }
 
     // ---------- 设置页 ----------
@@ -2215,24 +2764,7 @@ public class MainActivity extends Activity {
                     refreshSelection();
                     return;
                 }
-                final VideoItem it = results.get(pos);
-                String[] ops = new String[] { "下载到本地", "在线看", "填入主页输入框" };
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle(it.title)
-                        .setItems(ops, new DialogInterface.OnClickListener() {
-                            public void onClick(DialogInterface d, int w) {
-                                if (w == 0) {
-                                    enqueue(it.id, it.title);
-                                    showTab(0);
-                                } else if (w == 1) {
-                                    startOnlineId(it.id);
-                                } else {
-                                    input.setText("https://www.iwara.tv/video/" + it.id);
-                                    showTab(0);
-                                }
-                            }
-                        })
-                        .show();
+                videoOptions(results.get(pos));
             }
         });
         return v;
@@ -3155,6 +3687,10 @@ public class MainActivity extends Activity {
         List<VideoItem> out = new ArrayList<VideoItem>();
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.getJSONObject(i);
+            JSONObject inner = o.optJSONObject("video");
+            if (inner == null) inner = o.optJSONObject("image");
+            if (inner == null) inner = o.optJSONObject("post");
+            if (inner != null) o = inner;
             VideoItem it = new VideoItem();
             it.id = o.optString("id");
             it.title = o.optString("title");
@@ -3344,6 +3880,7 @@ public class MainActivity extends Activity {
 
         Map<String, String> h = new HashMap<String, String>();
         h.put("X-Version", sha1(uuid + "_" + expires + "_" + SALT));
+        if (isLogged()) h.put("Authorization", "Bearer " + authAccess);
         JSONArray arr = new JSONArray(httpText(fileUrl, h));
 
         int want = rankOf(mode);
@@ -4666,6 +5203,10 @@ public class MainActivity extends Activity {
     }
 
     private Http open(String url, Map<String, String> extra) throws Exception {
+        return open("GET", url, extra, null);
+    }
+
+    private Http open(String method, String url, Map<String, String> extra, String body) throws Exception {
         String cur = url;
         for (int hop = 0; hop < 6; hop++) {
             java.net.URL u = new java.net.URL(cur);
@@ -4731,7 +5272,7 @@ public class MainActivity extends Activity {
             }
 
             StringBuilder rq = new StringBuilder();
-            rq.append("GET ").append(path).append(" HTTP/1.1\r\n");
+            rq.append(method).append(" ").append(path).append(" HTTP/1.1\r\n");
             rq.append("Host: ").append(host).append("\r\n");
             rq.append("User-Agent: ").append(UA).append("\r\n");
             boolean hasAccept = false;
@@ -4747,9 +5288,20 @@ public class MainActivity extends Activity {
                     rq.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
                 }
             }
+            byte[] bodyBytes = body == null ? null : body.getBytes("UTF-8");
+            if (bodyBytes != null) {
+                boolean hasLen = false;
+                if (extra != null) {
+                    for (String k : extra.keySet()) {
+                        if ("content-length".equalsIgnoreCase(k)) { hasLen = true; break; }
+                    }
+                }
+                if (!hasLen) rq.append("Content-Length: ").append(bodyBytes.length).append("\r\n");
+            }
             rq.append("\r\n");
             OutputStream os = ssl.getOutputStream();
             os.write(rq.toString().getBytes("UTF-8"));
+            if (bodyBytes != null) os.write(bodyBytes);
             os.flush();
 
             BufferedInputStream in = new BufferedInputStream(ssl.getInputStream(), 65536);
@@ -4778,12 +5330,12 @@ public class MainActivity extends Activity {
                 continue;
             }
 
-            InputStream body = in;
+            InputStream bodyStream = in;
             String te = resp.header("transfer-encoding");
-            if (te != null && te.toLowerCase().contains("chunked")) body = new ChunkedInputStream(in);
+            if (te != null && te.toLowerCase().contains("chunked")) bodyStream = new ChunkedInputStream(in);
             String ce = resp.header("content-encoding");
-            if (ce != null && ce.toLowerCase().contains("gzip")) body = new java.util.zip.GZIPInputStream(body);
-            resp.body = body;
+            if (ce != null && ce.toLowerCase().contains("gzip")) bodyStream = new java.util.zip.GZIPInputStream(bodyStream);
+            resp.body = bodyStream;
             return resp;
         }
         throw new Exception("跳转太多");
