@@ -1552,7 +1552,6 @@ public class MainActivity extends Activity {
         }
         if (i == 3) {
             refreshSettings();
-            if (!checkedOnce) checkUpdate(false);
         }
     }
 
@@ -1663,15 +1662,9 @@ public class MainActivity extends Activity {
         setLatestText = bodyLabel("");
         v.addView(setLatestText);
 
-        updateBtn = flatButton("检查更新", new View.OnClickListener() {
-            public void onClick(View x) {
-                if (latestUrl != null && compareVer(stripV(latestTag), versionName()) > 0) {
-                    if (updateAssetUrl != null) downloadAndInstall();
-                    else openUrl(latestUrl);
-                } else {
-                    checkUpdate(true);
-                }
-            }
+        setLatestText.setText("此版本已归档，不再检查更新。新版本请到 GitHub 仓库下载。");
+        updateBtn = flatButton("打开 GitHub 仓库（查看新版）", new View.OnClickListener() {
+            public void onClick(View x) { openUrl(REPO_URL); }
         });
         addRow(v, updateBtn);
 
@@ -1811,6 +1804,11 @@ public class MainActivity extends Activity {
 
     private void checkUpdate(final boolean manual) {
         checkedOnce = true;
+        if (setLatestText != null) setLatestText.setText("此版本已归档，不再检查更新。");
+        return;
+    }
+
+    private void checkUpdateDisabled(final boolean manual) {
         if (setLatestText != null) setLatestText.setText("正在检查…");
         new Thread(new Runnable() {
             public void run() {
