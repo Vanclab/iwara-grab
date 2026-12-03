@@ -4,3 +4,4 @@ build/
 eni.keystore
 *.iml
 .DS_Store
+*.idsig
