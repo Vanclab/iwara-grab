@@ -1,3 +1,5 @@
+> ⚠️ **本分支（master）是旧稳定版归档**：最后版本 5.8.5。新功能在 [`no-login`](https://github.com/Vanclab/iwara-grab/tree/no-login) 分支（默认分支），带账号功能的在 [`login-dev`](https://github.com/Vanclab/iwara-grab/tree/login-dev)。
+
 # Iwara 扒片 (iwara-grab)
 
 [![Release](https://img.shields.io/github/v/release/Vanclab/iwara-grab?label=release)](https://github.com/Vanclab/iwara-grab/releases/latest)
