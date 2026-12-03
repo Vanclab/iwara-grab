@@ -4384,7 +4384,8 @@ public class MainActivity extends Activity {
     private View buildRanking() {
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
-        v.setPadding(dp(16), dp(20), dp(16), dp(8));
+        // 底部 9dp + 「显示更多」42dp（=收起时圆形悬浮按钮直径），与圆上下顶点对齐
+        v.setPadding(dp(16), dp(20), dp(16), dp(9));
         v.setBackgroundColor(cBg());
 
         TextView t = new TextView(this);
@@ -4470,7 +4471,7 @@ public class MainActivity extends Activity {
         rankMore.setTextColor(cText());
         rankMore.setBackground(flatBg());
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(40));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
         mlp.topMargin = dp(6);
         v.addView(rankMore, mlp);
         rankMore.setOnClickListener(new View.OnClickListener() {
