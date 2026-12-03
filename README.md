@@ -39,6 +39,24 @@
 - **无登录版**：下载 [`no-login` 分支的 Release](https://github.com/Vanclab/iwara-grab/releases/latest)（当前 Latest 就是它）
 - **登录版**：见 [`login-dev` 分支](https://github.com/Vanclab/iwara-grab/tree/login-dev) 下的预发布 Release
 
+**两条线共用同一份界面代码。** 账号能力抽成了 `AccountProvider` 接口：
+
+```
+src/com/eni/iwara/AccountProvider.java        接口
+variants/AccountProviderNoLogin.java          无登录实现
+variants/AccountProviderLogin.java            登录实现
+```
+
+`build.sh` 会把对应实现复制成 `src/com/eni/iwara/AccountProviderImpl.java` 再编译：
+
+```bash
+./build.sh          # 无登录版
+./build.sh login    # 登录版
+```
+
+所以同步两个分支时，通用功能只改 `MainActivity`，账号功能只改变体文件，冲突面很小。
+
+
 > 两个版本的包名相同、签名相同，**可以互相覆盖安装**，但无登录版的本地收藏不会带到登录版里。
 
 ---

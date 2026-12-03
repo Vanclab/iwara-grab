@@ -36,6 +36,7 @@ import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -124,6 +125,22 @@ public class MainActivity extends Activity {
     private volatile long updateAssetSize = 0;
     private boolean checkedOnce = false;
     private boolean dark = false;
+    // 小窗（应用内悬浮 + 系统画中画）
+    private FrameLayout miniBox;
+    private VideoItem miniSrc;
+    private int miniPos;
+    private boolean miniActive;
+    private boolean miniFromDetail;
+    private TextureView videoTexture;
+    private TextureView miniTv;
+    private View appHeader;
+    private ImageButton themeBtnRef;
+    private FrameLayout mainStage;
+    private FrameLayout pipStage;
+    private LinearLayout pipBody;
+    private ScrollView pipScroll;
+    private View pipPage;
+    private final Map<View, Integer> pipHidden = new HashMap<View, Integer>();
     private static boolean KEEP_UI_STATE = false;
 
     static class SearchState {
@@ -144,35 +161,35 @@ public class MainActivity extends Activity {
     private static String LAST_STREAM_ID = null;
     private static String LAST_STREAM_URL = null;
 
-    private String subKind = null;
+    String subKind = null;
+    private int curTab = 0;       // 当前主标签
+    private int subBackTab = -1;  // 进二级页前所在的标签，用于返回时回到原标签
     private VideoItem currentDetail = null;
     private int inlineSeekStart = 0;
 
-    // ---- 账号 ----
-    private String authRefresh, authAccess, meId, meName, meRole;
     private LinearLayout accountBox;
+    private AccountProvider account;
     private int cBg() { return dark ? 0xFF121212 : 0xFFF7F5F2; }
-    private int cCard() { return dark ? 0xFF1E1E1E : 0xFFFFFFFF; }
-    private int cText() { return dark ? 0xFFEDEDED : 0xFF1F1D1B; }
-    private int cText2() { return dark ? 0xFFCFCFCF : 0xFF3B3733; }
-    private int cMuted() { return dark ? 0xFF9E9E9E : 0xFF7A736C; }
-    private int cMuted2() { return dark ? 0xFF8F8F8F : 0xFF8A8279; }
-    private int cAccent() { return dark ? 0xFF7A6E62 : 0xFF8A7F72; }
+    int cCard() { return dark ? 0xFF1E1E1E : 0xFFFFFFFF; }
+    int cText() { return dark ? 0xFFEDEDED : 0xFF1F1D1B; }
+    int cText2() { return dark ? 0xFFCFCFCF : 0xFF3B3733; }
+    int cMuted() { return dark ? 0xFF9E9E9E : 0xFF7A736C; }
+    int cMuted2() { return dark ? 0xFF8F8F8F : 0xFF8A8279; }
+    int cAccent() { return dark ? 0xFF7A6E62 : 0xFF8A7F72; }
     private int cPh() { return dark ? 0xFF2A2A2A : 0xFFD8D2CB; }
     private int cSortSel() { return dark ? 0xFF6E6257 : 0xFFBDB3A6; }
 
     private static final String REPO = "Vanclab/iwara-grab";
     // 本构建来自无登录分支：收藏/关注只存本机；更新走正式版通道
     private static final boolean DEV_CHANNEL = false;
-    private static final boolean ACCOUNT_ENABLED = false;
     private static final String REPO_URL = "https://github.com/Vanclab/iwara-grab";
     private View searchView;
     private EditText searchInput;
     private ListView searchList;
     private SearchAdapter searchAdapter;
     private final List<VideoItem> results = new ArrayList<VideoItem>();
-    private final Map<String, Bitmap> searchThumbs = new HashMap<String, Bitmap>();
-    private final Map<String, Bitmap> avatarThumbs = new HashMap<String, Bitmap>();
+    final Map<String, Bitmap> searchThumbs = new HashMap<String, Bitmap>();
+    final Map<String, Bitmap> avatarThumbs = new HashMap<String, Bitmap>();
     private int searchPage = 0;
     private final List<VideoItem> allResults = new ArrayList<VideoItem>();
     private int pageIndex = 0;
@@ -217,7 +234,7 @@ public class MainActivity extends Activity {
     private ProgressBar bar;
     private TextView status, emptyView;
     private ListView list;
-    private final Handler ui = new Handler(Looper.getMainLooper());
+    final Handler ui = new Handler(Looper.getMainLooper());
     private final List<File> files = new ArrayList<File>();
     private final Map<String, Bitmap> thumbs = new HashMap<String, Bitmap>();
     private String[] names = new String[0];
@@ -255,7 +272,7 @@ public class MainActivity extends Activity {
     private static volatile int proxyPort = 0;
     private static final Map<String, String> routes = new java.util.concurrent.ConcurrentHashMap<String, String>();
     private boolean askedStorage = false;
-    private android.content.SharedPreferences prefs;
+    android.content.SharedPreferences prefs;
     private String dlQ = "Source";
     private String stQ = "540";
 
@@ -277,6 +294,7 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(cBg());
 
         LinearLayout header = new LinearLayout(this);
+        appHeader = header;
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setBackgroundColor(dark ? 0xFF1B1B1B : 0xFFFFFFFF);
@@ -291,6 +309,7 @@ public class MainActivity extends Activity {
         header.addView(appTitle, new LinearLayout.LayoutParams(0, dp(56), 1f));
 
         ImageButton themeBtn = new ImageButton(this);
+        themeBtnRef = themeBtn;
         int icId = getResources().getIdentifier(dark ? "ic_sun" : "ic_moon",
                 "drawable", getPackageName());
         if (icId != 0) themeBtn.setImageResource(icId);
@@ -443,6 +462,8 @@ public class MainActivity extends Activity {
         rankingView.setVisibility(View.GONE);
         content.addView(rankingView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        account = new AccountProviderImpl();
+        account.init(this);
         accountView = buildAccount();
         accountView.setVisibility(View.GONE);
         content.addView(accountView, new FrameLayout.LayoutParams(
@@ -461,6 +482,7 @@ public class MainActivity extends Activity {
         content.setClipToPadding(false);
         content.setPadding(0, 0, 0, 0);
         FrameLayout stage = new FrameLayout(this);
+        mainStage = stage;
         stage.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         View tabsFloat = buildTabs();
@@ -487,11 +509,6 @@ public class MainActivity extends Activity {
 
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
         INSTANCE = this;
-        authRefresh = prefs.getString("auth_refresh", null);
-        authAccess = prefs.getString("auth_access", null);
-        meId = prefs.getString("me_id", null);
-        meName = prefs.getString("me_name", null);
-        meRole = prefs.getString("me_role", null);
         searchMode = prefs.getString("smode", "title");
         searchSort = prefs.getString("ssort", "relevance");
         loadQueue();
@@ -586,11 +603,6 @@ public class MainActivity extends Activity {
 
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
         INSTANCE = this;
-        authRefresh = prefs.getString("auth_refresh", null);
-        authAccess = prefs.getString("auth_access", null);
-        meId = prefs.getString("me_id", null);
-        meName = prefs.getString("me_name", null);
-        meRole = prefs.getString("me_role", null);
         searchMode = prefs.getString("smode", "title");
         searchSort = prefs.getString("ssort", "relevance");
         loadQueue();
@@ -604,6 +616,155 @@ public class MainActivity extends Activity {
         if (THEME_IN_ANIM) {
             THEME_IN_ANIM = false;
             animateThemeIconIn(themeBtn);
+        }
+        if (b == null && THEME_SNAP == null) showSplash();
+    }
+
+    /** 冷启动动画：图标浮现 + 下载徽标脉冲，约 0.8s 后淡出 */
+    private void showSplash() {
+        try {
+            final FrameLayout host = (FrameLayout) findViewById(android.R.id.content);
+            if (host == null) return;
+            final SplashView sv = new SplashView(this);
+            host.addView(sv, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            host.postDelayed(new Runnable() {
+                public void run() {
+                    try {
+                        sv.animate().alpha(0f).setDuration(220)
+                                .withEndAction(new Runnable() {
+                                    public void run() {
+                                        try { host.removeView(sv); } catch (Throwable e) { }
+                                    }
+                                }).start();
+                    } catch (Throwable e) {
+                        try { host.removeView(sv); } catch (Throwable e2) { }
+                    }
+                }
+            }, 780);
+        } catch (Throwable e) { }
+    }
+
+    private class SplashView extends View {
+        final Paint sp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final int isz;
+        float appear = 0f, pulse = 0f, bob = 0f;
+        android.graphics.LinearGradient grad;
+        android.graphics.Path play = new android.graphics.Path();
+
+        SplashView(Context c) {
+            super(c);
+            isz = dp(132);
+            setClickable(true);
+            ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+            a.setDuration(320);
+            a.setInterpolator(new DecelerateInterpolator(2f));
+            a.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                public void onAnimationUpdate(ValueAnimator an) {
+                    appear = (Float) an.getAnimatedValue();
+                    invalidate();
+                }
+            });
+            a.start();
+            ValueAnimator b2 = ValueAnimator.ofFloat(0f, 1f);
+            b2.setDuration(820);
+            b2.setRepeatCount(ValueAnimator.INFINITE);
+            b2.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                public void onAnimationUpdate(ValueAnimator an) {
+                    pulse = (Float) an.getAnimatedValue();
+                    invalidate();
+                }
+            });
+            b2.start();
+            ValueAnimator b3 = ValueAnimator.ofFloat(0f, 1f);
+            b3.setDuration(460);
+            b3.setRepeatMode(ValueAnimator.REVERSE);
+            b3.setRepeatCount(ValueAnimator.INFINITE);
+            b3.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+            b3.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                public void onAnimationUpdate(ValueAnimator an) {
+                    bob = (Float) an.getAnimatedValue();
+                    invalidate();
+                }
+            });
+            b3.start();
+        }
+
+        protected void onDraw(Canvas cv) {
+            int w = getWidth(), h = getHeight();
+            cv.drawColor(dark ? 0xFF121212 : 0xFFF7F5F2);
+            float cx = w / 2f, cy = h / 2f;
+            float S = isz / 1024f;
+
+            cv.save();
+            cv.translate(cx, cy);
+            float sc = 0.92f + 0.08f * appear;
+            cv.scale(sc, sc);
+            cv.translate(-isz / 2f, -isz / 2f);
+            int alpha = (int) (255 * Math.min(1f, appear * 1.3f));
+
+            // 圆角渐变底
+            sp.setStyle(Paint.Style.FILL);
+            sp.setAlpha(alpha);
+            if (grad == null) {
+                grad = new android.graphics.LinearGradient(0, 0, isz, isz,
+                        0xFF0B7A78, 0xFF9BF285, android.graphics.Shader.TileMode.CLAMP);
+            }
+            sp.setShader(grad);
+            cv.drawRoundRect(new RectF(0, 0, isz, isz), isz * 230f / 1024f, isz * 230f / 1024f, sp);
+            sp.setShader(null);
+
+            // 白色播放面板
+            sp.setColor(0xFFFFFFFF);
+            sp.setAlpha(alpha);
+            cv.drawRoundRect(new RectF(222 * S, 268 * S, 802 * S, 672 * S),
+                    120 * S, 120 * S, sp);
+
+            // 播放三角
+            play.reset();
+            play.moveTo(433.8f * S, 420.1f * S);
+            play.lineTo(433.8f * S, 521.9f * S);
+            play.quadTo(433.8f * S, 561.9f * S, 468.9f * S, 542.7f * S);
+            play.lineTo(565.1f * S, 490.2f * S);
+            play.quadTo(600.2f * S, 471f * S, 565.1f * S, 451.8f * S);
+            play.lineTo(468.9f * S, 399.3f * S);
+            play.quadTo(433.8f * S, 380.1f * S, 433.8f * S, 420.1f * S);
+            play.close();
+            sp.setColor(0xFF0B7A78);
+            sp.setAlpha(alpha);
+            cv.drawPath(play, sp);
+
+            // 下载徽标：上下浮动 + 呼吸缩放 + 外圈脉冲
+            float bx = 726 * S;
+            float by = 646 * S + bob * dp(5);
+            float br = 112 * S * (1f + 0.05f * bob);
+            sp.setStyle(Paint.Style.STROKE);
+            sp.setStrokeWidth(dp(3));
+            sp.setColor(0xFFFF6B6B);
+            sp.setAlpha((int) (alpha * 0.42f * (1f - pulse)));
+            cv.drawCircle(bx, by, br + isz * 0.26f * pulse, sp);
+            sp.setColor(0xFFFF8A8A);
+            sp.setAlpha((int) (alpha * 0.28f * (1f - pulse)));
+            cv.drawCircle(bx, by, br + isz * 0.15f * pulse, sp);
+
+            sp.setStyle(Paint.Style.FILL);
+            sp.setColor(0xFFFF6B6B);
+            sp.setAlpha(alpha);
+            cv.drawCircle(bx, by, br, sp);
+            sp.setStyle(Paint.Style.STROKE);
+            sp.setStrokeWidth(20 * S);
+            sp.setColor(0xFFFFFFFF);
+            sp.setAlpha(alpha);
+            cv.drawCircle(bx, by, br, sp);
+
+            // 下载箭头
+            sp.setStrokeWidth(30 * S);
+            sp.setStrokeCap(Paint.Cap.ROUND);
+            cv.drawLine(bx, by - 54 * S, bx, by + 36 * S, sp);
+            cv.drawLine(bx - 44 * S, by - 2 * S, bx, by + 42 * S, sp);
+            cv.drawLine(bx + 42 * S, by - 2 * S, bx, by + 42 * S, sp);
+
+            cv.restore();
         }
     }
 
@@ -848,13 +1009,158 @@ public class MainActivity extends Activity {
         }, 350);
     }
 
+    private boolean pipEnabled() {
+        try { return prefs.getBoolean("pip", true); } catch (Throwable e) { return true; }
+    }
+
+    @Override
+    protected void onDestroy() {
+        try { if (inlinePlayer != null) inlinePlayer.release(); } catch (Throwable e) { }
+        try { if (mpThread != null) mpThread.quitSafely(); } catch (Throwable e) { }
+        super.onDestroy();
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        try {
+            if (Build.VERSION.SDK_INT < 26) return;
+            if (!pipEnabled()) return;
+            if (inlinePlayer == null) return;
+            if (!inlinePlayer.isPlaying()) return;
+            if (pipStage == null) return;
+            // 悬浮小窗播放中退到后台：先收回视频页，再进系统画中画
+            if (miniActive) {
+                if (miniFromDetail && videoTexture != null) {
+                    closeMini(true);
+                } else {
+                    return;
+                }
+            }
+            if (!inSubPage || !"video".equals(subKind)) return;
+            android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder();
+            int vw = inlinePlayer.videoW(), vh = inlinePlayer.videoH();
+            if (vw <= 0 || vh <= 0) { vw = 16; vh = 9; }
+            b.setAspectRatio(new android.util.Rational(vw, vh));
+            enterPictureInPictureMode(b.build());
+        } catch (Throwable e) { }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPip, Configuration cfg) {
+        super.onPictureInPictureModeChanged(inPip, cfg);
+        try {
+            if (inPip) enterPipLayout();
+            else exitPipLayout();
+        } catch (Throwable e) { }
+    }
+
+    private void hideForPip(View v) {
+        if (v == null) return;
+        if (!pipHidden.containsKey(v)) pipHidden.put(v, v.getVisibility());
+        v.setVisibility(View.GONE);
+    }
+
+    private void enterPipLayout() {
+        pipHidden.clear();
+        try {
+            getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xFF000000));
+            getWindow().getDecorView().setBackgroundColor(0xFF000000);
+        } catch (Throwable e) { }
+        if (pipPage != null) {
+            try {
+                pipPage.setPadding(0, 0, 0, 0);
+                if (pipPage instanceof View) ((View) pipPage).setBackgroundColor(0xFF000000);
+            } catch (Throwable e) { }
+        }
+        if (pipScroll != null) {
+            try { pipScroll.setBackgroundColor(0xFF000000); } catch (Throwable e) { }
+        }
+        if (pipStage != null) {
+            try { pipStage.setBackgroundColor(0xFF000000); } catch (Throwable e) { }
+            // 只留视频画面，隐藏控制条等浮层；不改尺寸，避免比例被破坏
+            try {
+                for (int i = 0; i < pipStage.getChildCount(); i++) {
+                    View c = pipStage.getChildAt(i);
+                    if (!(c instanceof TextureView)) hideForPip(c);
+                }
+            } catch (Throwable e) { }
+        }
+        hideForPip(appHeader);
+        hideForPip(themeBtnRef);
+        hideForPip(capsule);
+        if (pipPage instanceof ViewGroup) {
+            ViewGroup pg = (ViewGroup) pipPage;
+            for (int i = 0; i < pg.getChildCount(); i++) {
+                View c = pg.getChildAt(i);
+                if (c != pipScroll) hideForPip(c);
+            }
+        }
+        if (pipBody != null) {
+            for (int i = 0; i < pipBody.getChildCount(); i++) {
+                View c = pipBody.getChildAt(i);
+                if (c != pipStage) hideForPip(c);
+            }
+        }
+        if (pipScroll != null) {
+            pipScroll.setPadding(0, 0, 0, 0);
+            pipScroll.setClipToPadding(false);
+            pipScroll.scrollTo(0, 0);
+        }
+        postStageRatio();
+    }
+
+    /** 让视频区高度严格等于 宽度 × 视频高宽比，画中画与返回后都用同一套计算 */
+    private void postStageRatio() {
+        if (pipStage == null || inlinePlayer == null) return;
+        pipStage.post(new Runnable() {
+            public void run() {
+                try {
+                    int w = pipStage.getWidth();
+                    int vw = inlinePlayer.videoW(), vh = inlinePlayer.videoH();
+                    if (w <= 0 || vw <= 0 || vh <= 0) return;
+                    ViewGroup.LayoutParams lp = pipStage.getLayoutParams();
+                    if (lp == null) return;
+                    int h = (int) ((long) w * vh / vw);
+                    if (lp.height != h) {
+                        lp.height = h;
+                        pipStage.setLayoutParams(lp);
+                    }
+                } catch (Throwable e) { }
+            }
+        });
+    }
+
+    private void exitPipLayout() {
+        for (Map.Entry<View, Integer> en : pipHidden.entrySet()) {
+            try { en.getKey().setVisibility(en.getValue()); } catch (Throwable e) { }
+        }
+        pipHidden.clear();
+        try {
+            getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(cBg()));
+        } catch (Throwable e) { }
+        if (pipPage != null) {
+            try {
+                pipPage.setPadding(dp(14), dp(8), dp(14), dp(10));
+                if (pipPage instanceof View) ((View) pipPage).setBackgroundColor(cBg());
+            } catch (Throwable e) { }
+        }
+        if (pipScroll != null) {
+            try { pipScroll.setBackgroundColor(0x00000000); } catch (Throwable e) { }
+        }
+        if (pipStage != null) {
+            try { pipStage.setBackgroundColor(Color.BLACK); } catch (Throwable e) { }
+        }
+        postStageRatio();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         refreshList();
     }
 
-    private int dp(int v) {
+    int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
@@ -895,7 +1201,7 @@ public class MainActivity extends Activity {
 
     // ---------- UI 小工具 ----------
 
-    private void toast(final String msg) {
+    void toast(final String msg) {
         ui.post(new Runnable() {
             public void run() { Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show(); }
         });
@@ -1549,9 +1855,9 @@ public class MainActivity extends Activity {
             dlQueueBox.addView(row);
         }
 
-        // 超过 4 行就在这块区域内部滚动，别把下面的已下载顶走
+        // 最多显示 3 行，超出在区域内部滚动，别把下面的已下载顶走
         if (queueScroll != null) {
-            final int rows = Math.min(snap.size(), 4);
+            final int rows = Math.min(snap.size(), 3);
             int h = dp(22) + rows * dp(36);
             queueScroll.getLayoutParams().height = h;
             queueScroll.requestLayout();
@@ -1791,7 +2097,7 @@ public class MainActivity extends Activity {
         return box;
     }
 
-    private void styleFlat(Button b, String text, int sp) {
+    void styleFlat(Button b, String text, int sp) {
         b.setText(text);
         b.setTextSize(sp);
         b.setTextColor(cText());
@@ -2164,10 +2470,16 @@ public class MainActivity extends Activity {
         showPage(st.pageIndex);
     }
 
-    private void showTab(int i) {
+    void showTab(int i) {
+        curTab = i;
+        subBackTab = -1;
         // 切换主标签时，先关掉所有二级页面
+        if (subHost != null) {
+            subHost.setTranslationX(0f);
+            subHost.setAlpha(1f);
+        }
         if (inSubPage) {
-            if (inlinePlayer != null) {
+            if (!miniActive && inlinePlayer != null) {
                 try { inlinePlayer.release(); } catch (Throwable e) { }
                 inlinePlayer = null;
             }
@@ -2176,6 +2488,14 @@ public class MainActivity extends Activity {
             renderSub();
             subKind = null;
             currentDetail = null;
+            if (miniActive) {
+                // 小窗还开着：页面已关掉，画面留在小窗里继续放
+                android.util.Log.i("iwaraMini", "showTab(" + i + ") clears pages, mini keeps player, pos="
+                        + (inlinePlayer == null ? -1 : inlinePlayer.getCurrentPosition())
+                        + " playing=" + (inlinePlayer != null && inlinePlayer.isPlaying()));
+                miniFromDetail = false;
+                videoTexture = null;
+            }
         }
         try { prefs.edit().putInt("tab", i).apply(); } catch (Throwable e) { }
         homeView.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
@@ -2206,15 +2526,14 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---------- 账号 ----------
 
-    private String apiJson(String method, String path, String json, String bearer) throws Exception {
+    String apiJson(String method, String path, String json) throws Exception {
         Map<String, String> h = new HashMap<String, String>();
         h.put("Accept", "application/json, text/plain, */*");
         h.put("Origin", "https://www.iwara.tv");
         h.put("Referer", "https://www.iwara.tv/");
         if (json != null) h.put("Content-Type", "application/json");
-        if (bearer != null && bearer.length() > 0) h.put("Authorization", "Bearer " + bearer);
+        if (account != null) account.authHeaders(h);
         Http r = open(method, "https://api.iwara.tv" + path, h, json);
         try {
             java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
@@ -2222,7 +2541,6 @@ public class MainActivity extends Activity {
             int n;
             while ((n = r.body.read(buf)) > 0) bo.write(buf, 0, n);
             String out = new String(bo.toByteArray(), "UTF-8");
-            if (r.code == 401) throw new Exception("登录已失效");
             if (r.code >= 400) {
                 String m = "HTTP " + r.code;
                 try { m = new JSONObject(out).optString("message", m); } catch (Throwable e) { }
@@ -2234,13 +2552,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean isLogged() {
-        return ACCOUNT_ENABLED && authAccess != null && authAccess.length() > 0 && meId != null;
-    }
-
     // ---------- 本地收藏 / 关注（无登录版本） ----------
 
-    private List<VideoItem> localFavs() {
+    List<VideoItem> localFavs() {
         List<VideoItem> out = new ArrayList<VideoItem>();
         try {
             JSONArray a = new JSONArray(prefs.getString("lf_fav", "[]"));
@@ -2277,14 +2591,14 @@ public class MainActivity extends Activity {
         } catch (Throwable e) { }
     }
 
-    private boolean localIsFav(String id) {
+    boolean localIsFav(String id) {
         if (id == null) return false;
         List<VideoItem> l = localFavs();
         for (int i = 0; i < l.size(); i++) if (id.equals(l.get(i).id)) return true;
         return false;
     }
 
-    private boolean toggleLocalFav(VideoItem it) {
+    boolean toggleLocalFav(VideoItem it) {
         List<VideoItem> l = localFavs();
         boolean removed = false;
         for (int i = 0; i < l.size(); i++) {
@@ -2295,7 +2609,7 @@ public class MainActivity extends Activity {
         return !removed;
     }
 
-    private List<String[]> localFollows() {
+    List<String[]> localFollows() {
         List<String[]> out = new ArrayList<String[]>();
         try {
             JSONArray a = new JSONArray(prefs.getString("lf_follow", "[]"));
@@ -2324,14 +2638,14 @@ public class MainActivity extends Activity {
         } catch (Throwable e) { }
     }
 
-    private boolean localIsFollow(String uid) {
+    boolean localIsFollow(String uid) {
         if (uid == null) return false;
         List<String[]> l = localFollows();
         for (int i = 0; i < l.size(); i++) if (uid.equals(l.get(i)[0])) return true;
         return false;
     }
 
-    private boolean toggleLocalFollow(String uid, String name, String username, String avatar) {
+    boolean toggleLocalFollow(String uid, String name, String username, String avatar) {
         List<String[]> l = localFollows();
         boolean removed = false;
         for (int i = 0; i < l.size(); i++) {
@@ -2343,7 +2657,7 @@ public class MainActivity extends Activity {
         return !removed;
     }
 
-    private void updateFollowBtn(Button b, boolean followed) {
+    void updateFollowBtn(Button b, boolean followed) {
         if (b == null) return;
         b.setText(followed ? "已关注" : "关注");
         android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
@@ -2353,77 +2667,7 @@ public class MainActivity extends Activity {
         b.setTextColor(followed ? cText() : Color.WHITE);
     }
 
-    private void needLogin() {
-        new AlertDialog.Builder(this)
-                .setTitle("请先登录")
-                .setMessage("登录后才能收藏、关注和点赞。账号密码只用于换取 token，不会存在本地。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("去登录", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int w) { showTab(3); }
-                })
-                .show();
-    }
-
-    private void doLogin(final String email, final String pw) {
-        if (email.length() == 0 || pw.length() == 0) { toast("邮箱和密码都要填"); return; }
-        toast("登录中…");
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    String r = apiJson("POST", "/user/login",
-                            "{\"email\":" + JSONObject.quote(email) + ",\"password\":" + JSONObject.quote(pw) + "}", null);
-                    JSONObject j = new JSONObject(r);
-                    String tok = j.optString("token", "");
-                    if (tok.length() == 0) tok = j.optString("accessToken", "");
-                    if (tok.length() == 0) throw new Exception("没有拿到 token");
-                    String ar = apiJson("POST", "/user/token", "{}", tok);
-                    String access = new JSONObject(ar).optString("accessToken", "");
-                    if (access.length() == 0) access = tok;
-                    String me = apiJson("GET", "/user", null, access);
-                    JSONObject mj = new JSONObject(me);
-                    JSONObject u = mj.optJSONObject("user");
-                    String id = u == null ? null : u.optString("id", null);
-                    String nm = u == null ? "" : u.optString("name", "");
-                    String role = u == null ? "" : u.optString("role", "");
-                    if (id == null) throw new Exception("没有取到账号信息");
-                    authRefresh = tok;
-                    authAccess = access;
-                    meId = id;
-                    meName = nm;
-                    meRole = role;
-                    prefs.edit().putString("auth_refresh", tok).putString("auth_access", access)
-                            .putString("me_id", id).putString("me_name", nm).putString("me_role", role).apply();
-                    ui.post(new Runnable() {
-                        public void run() {
-                            refreshAccount();
-                            toast("登录成功：" + meName);
-                        }
-                    });
-                } catch (final Throwable e) {
-                    final String m = String.valueOf(e.getMessage());
-                    ui.post(new Runnable() {
-                        public void run() {
-                            toast("登录失败：" + (m.length() > 40 ? m.substring(0, 40) : m));
-                        }
-                    });
-                }
-            }
-        }).start();
-    }
-
-    private void logout() {
-        authRefresh = null;
-        authAccess = null;
-        meId = null;
-        meName = null;
-        meRole = null;
-        prefs.edit().remove("auth_refresh").remove("auth_access")
-                .remove("me_id").remove("me_name").remove("me_role").apply();
-        refreshAccount();
-        toast("已退出登录");
-    }
-
-    private Button accountBtn(String text) {
+    Button accountBtn(String text) {
         Button b = new Button(this);
         styleFlat(b, text, 14);
         b.setTextColor(cText());
@@ -2457,141 +2701,25 @@ public class MainActivity extends Activity {
         return v;
     }
 
-    private void refreshAccount() {
-        if (accountBox == null) return;
+    void refreshAccount() {
+        if (accountBox == null || account == null) return;
         accountBox.removeAllViews();
-
-        if (!ACCOUNT_ENABLED) {
-            TextView hint = new TextView(this);
-            hint.setText("本版本不需要登录。收藏和关注只保存在这台手机上，"
-                    + "换设备或重装 App 后不会保留。\n视频浏览、下载和播放不受影响。");
-            hint.setTextSize(12);
-            hint.setTextColor(cMuted());
-            hint.setPadding(0, 0, 0, dp(12));
-            accountBox.addView(hint);
-
-            accountBtn("我的收藏（本地 " + localFavs().size() + " 个）")
-                    .setOnClickListener(new View.OnClickListener() {
-                        public void onClick(View x) { openLocalFavorites(); }
-                    });
-            accountBtn("我的关注（本地 " + localFollows().size() + " 个）")
-                    .setOnClickListener(new View.OnClickListener() {
-                        public void onClick(View x) { openLocalFollowing(); }
-                    });
-            accountBtn("清除本地收藏与关注").setOnClickListener(new View.OnClickListener() {
-                public void onClick(View x) {
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("清除本地数据")
-                            .setMessage("会清空本机保存的收藏和关注列表，不可恢复。")
-                            .setNegativeButton("取消", null)
-                            .setPositiveButton("清除", new DialogInterface.OnClickListener() {
-                                public void onClick(DialogInterface d, int w) {
-                                    prefs.edit().remove("lf_fav").remove("lf_follow").apply();
-                                    refreshAccount();
-                                    toast("已清除");
-                                }
-                            })
-                            .show();
-                }
-            });
-            return;
-        }
-
-        if (isLogged()) {
-            TextView who = new TextView(this);
-            who.setText("已登录：" + (meName == null ? "" : meName)
-                    + (meRole != null && meRole.length() > 0 ? "  ·  " + meRole : ""));
-            who.setTextSize(13);
-            who.setTextColor(cText2());
-            who.setPadding(0, 0, 0, dp(12));
-            accountBox.addView(who);
-
-            accountBtn("我的收藏").setOnClickListener(new View.OnClickListener() {
-                public void onClick(View x) { openFavorites(); }
-            });
-            accountBtn("我的关注").setOnClickListener(new View.OnClickListener() {
-                public void onClick(View x) { openFollowing(); }
-            });
-            accountBtn("刷新账号信息").setOnClickListener(new View.OnClickListener() {
-                public void onClick(View x) { fetchMe(); }
-            });
-            accountBtn("退出登录").setOnClickListener(new View.OnClickListener() {
-                public void onClick(View x) { logout(); }
-            });
-            return;
-        }
-
-        TextView hint = new TextView(this);
-        hint.setText("登录后可查看收藏、关注作者与点赞，私有视频也能直接看。\n"
-                + "账号密码只用来换 token，不会存在本地。");
-        hint.setTextSize(12);
-        hint.setTextColor(cMuted());
-        hint.setPadding(0, 0, 0, dp(10));
-        accountBox.addView(hint);
-
-        final EditText email = new EditText(this);
-        email.setHint("邮箱");
-        email.setTextSize(14);
-        email.setSingleLine(true);
-        email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        email.setBackgroundColor(cCard());
-        email.setTextColor(cText());
-        email.setPadding(dp(12), dp(8), dp(12), dp(8));
-        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
-        elp.bottomMargin = dp(8);
-        accountBox.addView(email, elp);
-
-        final EditText pw = new EditText(this);
-        pw.setHint("密码");
-        pw.setTextSize(14);
-        pw.setSingleLine(true);
-        pw.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        pw.setBackgroundColor(cCard());
-        pw.setTextColor(cText());
-        pw.setPadding(dp(12), dp(8), dp(12), dp(8));
-        accountBox.addView(pw, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(44)));
-
-        Button login = new Button(this);
-        styleFlat(login, "登录", 14);
-        login.setTextColor(Color.WHITE);
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setColor(cAccent());
-        bg.setCornerRadius(dp(10));
-        login.setBackground(bg);
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
-        llp.topMargin = dp(10);
-        accountBox.addView(login, llp);
-        login.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) {
-                doLogin(email.getText().toString().trim(), pw.getText().toString());
-            }
-        });
+        account.buildAccountPage(accountBox);
     }
 
-    private void fetchMe() {
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    String me = apiJson("GET", "/user", null, authAccess);
-                    JSONObject u = new JSONObject(me).optJSONObject("user");
-                    if (u != null) {
-                        meName = u.optString("name", meName);
-                        meRole = u.optString("role", meRole);
-                        prefs.edit().putString("me_name", meName).putString("me_role", meRole).apply();
+    void confirmClearLocal() {
+        new AlertDialog.Builder(MainActivity.this)
+                .setTitle("清除本地数据")
+                .setMessage("会清空本机保存的收藏和关注列表，不可恢复。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清除", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        prefs.edit().remove("lf_fav").remove("lf_follow").apply();
+                        refreshAccount();
+                        toast("已清除");
                     }
-                    ui.post(new Runnable() {
-                        public void run() { refreshAccount(); toast("账号信息已更新"); }
-                    });
-                } catch (final Throwable e) {
-                    ui.post(new Runnable() {
-                        public void run() { toast("刷新失败：" + String.valueOf(e.getMessage())); }
-                    });
-                }
-            }
-        }).start();
+                })
+                .show();
     }
 
     private void videoOptions(final VideoItem it) {
@@ -2605,41 +2733,14 @@ public class MainActivity extends Activity {
                         else if (w == 2) {
                             input.setText("https://www.iwara.tv/video/" + it.id);
                             showTab(0);
-                        } else if (!ACCOUNT_ENABLED) {
-                            boolean now = toggleLocalFav(it);
-                            toast(now ? "已收藏（仅本地）" : "已取消收藏");
                         } else {
-                            likeVideo(it.id);
+                            account.initFav(new Button(MainActivity.this), it);
+                            boolean now = localIsFav(it.id);
+                            toast(now ? "已收藏（仅本地）" : "已取消收藏");
                         }
                     }
                 });
         b.show();
-    }
-
-    private void likeVideo(final String id) {
-        if (!isLogged()) { needLogin(); return; }
-        toast("处理中…");
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    boolean liked = false;
-                    try {
-                        String v = apiJson("GET", "/video/" + id, null, authAccess);
-                        liked = new JSONObject(v).optBoolean("liked", false);
-                    } catch (Throwable e) { }
-                    apiJson(liked ? "DELETE" : "POST", "/video/" + id + "/like",
-                            liked ? null : "{}", authAccess);
-                    final boolean nowLiked = !liked;
-                    ui.post(new Runnable() {
-                        public void run() { toast(nowLiked ? "已点赞" : "已取消点赞"); }
-                    });
-                } catch (final Throwable e) {
-                    ui.post(new Runnable() {
-                        public void run() { toast("操作失败：" + String.valueOf(e.getMessage())); }
-                    });
-                }
-            }
-        }).start();
     }
 
     static class SubPage {
@@ -2648,7 +2749,7 @@ public class MainActivity extends Activity {
         TextView tip;
     }
 
-    private SubPage newSubPage(String title) {
+    SubPage newSubPage(String title) {
         SubPage p = new SubPage();
         p.root = new LinearLayout(this);
         p.root.setOrientation(LinearLayout.VERTICAL);
@@ -2697,7 +2798,8 @@ public class MainActivity extends Activity {
     private final java.util.ArrayList<View> subStack = new java.util.ArrayList<View>();
     private final java.util.ArrayList<String[]> subDesc = new java.util.ArrayList<String[]>();
 
-    private void showSubPage(View v, String[] desc) {
+    void showSubPage(View v, String[] desc) {
+        if (subStack.isEmpty()) subBackTab = curTab;
         subStack.add(v);
         subDesc.add(desc);
         renderSub();
@@ -2706,6 +2808,8 @@ public class MainActivity extends Activity {
     private void renderSub() {
         subHost.removeAllViews();
         if (subStack.isEmpty()) {
+            subHost.setTranslationX(0f);
+            subHost.setAlpha(1f);
             subHost.setVisibility(View.GONE);
             inSubPage = false;
             return;
@@ -2716,10 +2820,187 @@ public class MainActivity extends Activity {
         inSubPage = true;
     }
 
-    private void closeSubPage() {
-        if (inlinePlayer != null) {
+    /** 退出视频页时把播放器缩成右下角悬浮小窗（Telegram 式） */
+    private void startMiniPlayer() {
+        try {
+            final VideoItem src = currentDetail;
+            int pos = 0;
+            try { pos = inlinePlayer.getCurrentPosition(); } catch (Throwable e) { }
+            final int startPos = pos;
+
+            final FrameLayout box = new FrameLayout(this);
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xFF000000);
+            bg.setCornerRadius(dp(12));
+            box.setBackground(bg);
+            box.setElevation(dp(10));
+            box.setClipToOutline(true);
+
+            final TextureView tv = new TextureView(this);
+            tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                    try { if (inlinePlayer != null) inlinePlayer.swapSurface(tv); } catch (Throwable e) { }
+                }
+                public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) { }
+                public boolean onSurfaceTextureDestroyed(SurfaceTexture st) { return true; }
+                public void onSurfaceTextureUpdated(SurfaceTexture st) { }
+            });
+            box.addView(tv, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            miniTv = tv;
+
+            TextView x = new TextView(this);
+            x.setText("×");
+            x.setTextSize(15);
+            x.setTextColor(0xFFFFFFFF);
+            x.setGravity(Gravity.CENTER);
+            android.graphics.drawable.GradientDrawable xb = new android.graphics.drawable.GradientDrawable();
+            xb.setColor(0x77000000);
+            xb.setCornerRadius(dp(11));
+            x.setBackground(xb);
+            FrameLayout.LayoutParams xlp = new FrameLayout.LayoutParams(dp(22), dp(22));
+            xlp.gravity = Gravity.TOP | Gravity.END;
+            xlp.topMargin = dp(4);
+            xlp.rightMargin = dp(4);
+            box.addView(x, xlp);
+            x.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { closeMini(false); }
+            });
+            tv.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { closeMini(true); }
+            });
+
+            int vw = 0, vh = 0;
+            try { vw = inlinePlayer.videoW(); vh = inlinePlayer.videoH(); } catch (Throwable e) { }
+            int maxW = dp(210), maxH = dp(220);
+            int bw, bh;
+            if (vw > 0 && vh > 0) {
+                if (vw >= vh) { bw = maxW; bh = Math.max(dp(72), Math.round((float) maxW * vh / vw)); }
+                else { bh = maxH; bw = Math.max(dp(72), Math.round((float) maxH * vw / vh)); }
+            } else {
+                bw = dp(200);
+                bh = dp(112);
+            }
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(bw, bh);
+            blp.gravity = Gravity.BOTTOM | Gravity.END;
+            blp.bottomMargin = dp(80);
+            blp.rightMargin = dp(12);
+            contentBox.addView(box, blp);
+            contentBox.bringChildToFront(box);
+            miniBox = box;
+            miniActive = true;
+            miniSrc = src;
+            miniPos = startPos;
+
+            tv.postDelayed(new Runnable() {
+                public void run() {
+                    try {
+                        if (inlinePlayer != null && tv.getSurfaceTexture() != null) {
+                            inlinePlayer.swapSurface(tv);
+                        }
+                    } catch (Throwable e) { }
+                }
+            }, 60);
+        } catch (Throwable e) { }
+    }
+
+    private void closeMini(boolean reopen) {
+        android.util.Log.i("iwaraMini", "closeMini reopen=" + reopen + " fromDetail=" + miniFromDetail
+                + " pos=" + (inlinePlayer == null ? -1 : inlinePlayer.getCurrentPosition()));
+        // 小窗对应的播放页已经被关掉（比如切了主标签）：重新打开播放页并接上进度
+        if (reopen && !miniFromDetail && miniSrc != null) {
+            final VideoItem src = miniSrc;
+            // 播放器还在放，把它原样交给新页面，不重新解析、不重新起播
+            reusePlayer = inlinePlayer;
+            removeMiniBox();
+            miniActive = false;
+            miniTv = null;
+            videoTexture = null;
+            miniSrc = null;
+            inlineSeekStart = 0;
+            showVideoDetail(src);
+            return;
+        }
+
+        // 返回播放页：页面还活着，只把输出面切回去，绝不释放播放器
+        if (reopen && miniFromDetail && videoTexture != null && inlinePlayer != null) {
+            try { inlinePlayer.swapSurface(videoTexture); } catch (Throwable e) { }
+            removeMiniBox();
+            miniActive = false;
+            miniTv = null;
+            miniFromDetail = false;
+            miniSrc = null;
+            if (subHost != null) {
+                subHost.setTranslationX(0f);
+                subHost.setAlpha(1f);
+            }
+            return;
+        }
+
+        int pos = miniPos;
+        try { if (inlinePlayer != null) pos = inlinePlayer.getCurrentPosition(); } catch (Throwable e) { }
+        final int target = pos;
+        try { if (inlinePlayer != null) inlinePlayer.release(); } catch (Throwable e) { }
+        inlinePlayer = null;
+        removeMiniBox();
+        miniActive = false;
+        miniTv = null;
+        miniFromDetail = false;
+        videoTexture = null;
+        miniSrc = null;
+        if (subHost != null) {
+            subHost.setTranslationX(0f);
+            subHost.setAlpha(1f);
+        }
+        // 真正关闭：把视频页从栈里弹掉
+        if (!subStack.isEmpty()) subStack.remove(subStack.size() - 1);
+        if (!subDesc.isEmpty()) subDesc.remove(subDesc.size() - 1);
+        renderSub();
+        if (subStack.isEmpty()) {
+            subKind = null;
+            currentDetail = null;
+            int back = subBackTab >= 0 ? subBackTab : 0;
+            showTab(back);
+        }
+    }
+
+    private void removeMiniBox() {
+        if (miniBox != null) {
+            try {
+                if (miniTv != null && miniTv.getParent() == miniBox) miniBox.removeView(miniTv);
+            } catch (Throwable e) { }
+            try { contentBox.removeView(miniBox); } catch (Throwable e) { }
+            miniBox = null;
+        }
+    }
+
+    /** 退出视频页时把播放器缩成右下角悬浮小窗（Telegram 式） */
+    void closeSubPage() {
+        android.util.Log.i("iwaraMini", "closeSubPage miniActive=" + miniActive
+                + " pos=" + (inlinePlayer == null ? -1 : inlinePlayer.getCurrentPosition()));
+        if (inlinePlayer != null && !subStack.isEmpty()) {
+            boolean videoPage = "video".equals(subKind)
+                    || (subDesc.size() > 0 && subDesc.get(subDesc.size() - 1) != null
+                        && "video".equals(subDesc.get(subDesc.size() - 1)[0]));
+            if (videoPage && pipEnabled() && currentDetail != null
+                    && videoTexture != null && inlinePlayer.isPlaying()) {
+                startMiniPlayer();
+                // 不销毁视频页，只把它平移出屏幕：TextureView 保持存活，返回时无需重建画面
+                miniFromDetail = true;
+                if (subHost != null) {
+                    subHost.setTranslationX(-(subHost.getWidth() + dp(40)));
+                    subHost.setAlpha(0f);
+                }
+                return;
+            } else {
+                try { inlinePlayer.release(); } catch (Throwable e) { }
+                inlinePlayer = null;
+                videoTexture = null;
+            }
+        } else if (inlinePlayer != null) {
             try { inlinePlayer.release(); } catch (Throwable e) { }
             inlinePlayer = null;
+            videoTexture = null;
         }
         if (!subStack.isEmpty()) subStack.remove(subStack.size() - 1);
         if (!subDesc.isEmpty()) subDesc.remove(subDesc.size() - 1);
@@ -2727,114 +3008,21 @@ public class MainActivity extends Activity {
         if (subStack.isEmpty()) {
             subKind = null;
             currentDetail = null;
-            showTab(3);
+            int back = subBackTab >= 0 ? subBackTab : 0;
+            showTab(back);
         }
     }
 
     @Override
     public void onBackPressed() {
+        if (miniActive) { closeMini(false); return; }
         if (inSubPage) { closeSubPage(); return; }
         super.onBackPressed();
     }
 
-    private void openFavorites() {
-        if (!ACCOUNT_ENABLED) { openLocalFavorites(); return; }
-        if (!isLogged()) { needLogin(); return; }
-        subKind = "fav";
-        final List<VideoItem> items = new ArrayList<VideoItem>();
-        final int[] page = { 0 };
-        final boolean[] busy = { false };
-        final boolean[] done = { false };
+    private void openFavorites() { account.openFavorites(); }
 
-        final SubPage sp = newSubPage("我的收藏");
-        final SearchAdapter ad = new SearchAdapter(items);
-        sp.list.setAdapter(ad);
-        subKind = "fav";
-        showSubPage(sp.root, new String[] { "fav" });
-
-        new Thread(new Runnable() {
-            public void run() {
-                for (int i = 0; i < items.size(); i++) {
-                    VideoItem it = items.get(i);
-                    if (it.thumb == null || searchThumbs.containsKey(it.id)) continue;
-                    try {
-                        Bitmap bm = fetchBitmap(it.thumb);
-                        if (bm != null) {
-                            synchronized (searchThumbs) { searchThumbs.put(it.id, bm); }
-                            ui.post(new Runnable() { public void run() { ad.notifyDataSetChanged(); } });
-                        }
-                    } catch (Throwable e) { }
-                }
-            }
-        }).start();
-
-        final Runnable loadMore = new Runnable() {
-            public void run() {
-                if (busy[0] || done[0]) return;
-                busy[0] = true;
-                new Thread(new Runnable() {
-                    public void run() {
-                        try {
-                            String r = apiJson("GET", "/favorites/videos?page=" + page[0] + "&limit=36",
-                                    null, authAccess);
-                            JSONArray arr = new JSONObject(r).optJSONArray("results");
-                            final List<VideoItem> got = parseItems(arr == null ? new JSONArray() : arr);
-                            if (got.isEmpty()) done[0] = true;
-                            page[0]++;
-                            ui.post(new Runnable() {
-                                public void run() {
-                                    for (int i = 0; i < got.size(); i++) {
-                                        VideoItem v = got.get(i);
-                                        items.add(v);
-                                        final VideoItem fv = v;
-                                        new Thread(new Runnable() {
-                                            public void run() {
-                                                if (fv.thumb == null) return;
-                                                try {
-                                                    Bitmap bm = fetchBitmap(fv.thumb);
-                                                    if (bm != null) {
-                                                        synchronized (searchThumbs) { searchThumbs.put(fv.id, bm); }
-                                                        ui.post(new Runnable() {
-                                                            public void run() { ad.notifyDataSetChanged(); }
-                                                        });
-                                                    }
-                                                } catch (Throwable e) { }
-                                            }
-                                        }).start();
-                                    }
-                                    ad.notifyDataSetChanged();
-                                    sp.tip.setText(done[0] ? "没有更多了，共 " + items.size() + " 条"
-                                            : "共 " + items.size() + " 条，滚到底继续加载");
-                                }
-                            });
-                        } catch (final Throwable e) {
-                            ui.post(new Runnable() {
-                                public void run() { sp.tip.setText("加载失败：" + String.valueOf(e.getMessage())); }
-                            });
-                        } finally {
-                            busy[0] = false;
-                        }
-                    }
-                }).start();
-            }
-        };
-        loadMore.run();
-
-        sp.list.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
-            public void onScrollStateChanged(android.widget.AbsListView v, int st) { }
-            public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
-                if (first + visible >= total - 3) loadMore.run();
-            }
-        });
-        sp.list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-            public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
-                if (pos < 0 || pos >= items.size()) return;
-                showVideoDetail(items.get(pos));
-            }
-        });
-    }
-
-    private void openLocalFavorites() {
+    void openLocalFavorites() {
         subKind = "fav";
         final List<VideoItem> items = localFavs();
         final SubPage sp = newSubPage("我的收藏（本地）");
@@ -2890,7 +3078,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void openLocalFollowing() {
+    void openLocalFollowing() {
         subKind = "follow";
         final List<String[]> users = localFollows();
         final SubPage sp = newSubPage("我的关注（本地）");
@@ -2924,103 +3112,13 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void openFollowing() {
-        if (!ACCOUNT_ENABLED) { openLocalFollowing(); return; }
-        if (!isLogged()) { needLogin(); return; }
-        subKind = "follow";
-        final List<String[]> users = new ArrayList<String[]>();
-        final int[] page = { 0 };
-        final boolean[] done = { false };
-        final boolean[] busy = { false };
+    private void openFollowing() { account.openFollowing(); }
 
-        final SubPage sp = newSubPage("我的关注");
-        final FollowAdapter uad = new FollowAdapter(users);
-        sp.list.setAdapter(uad);
-        subKind = "follow";
-        showSubPage(sp.root, new String[] { "follow" });
-
-        final Runnable loadMore = new Runnable() {
-            public void run() {
-                if (busy[0] || done[0]) return;
-                busy[0] = true;
-                new Thread(new Runnable() {
-                    public void run() {
-                        try {
-                            String r = apiJson("GET", "/user/" + meId + "/following?page=" + page[0] + "&limit=36",
-                                    null, authAccess);
-                            JSONArray arr = new JSONObject(r).optJSONArray("results");
-                            final int n = arr == null ? 0 : arr.length();
-                            final List<String[]> fresh = new ArrayList<String[]>();
-                            for (int i = 0; i < n; i++) {
-                                JSONObject o = arr.getJSONObject(i);
-                                JSONObject u = o.optJSONObject("user");
-                                if (u == null) u = o;
-                                String uid = u.optString("id", "");
-                                if (uid.length() == 0) continue;
-                                String avu = null;
-                                JSONObject avo = u.optJSONObject("avatar");
-                                if (avo != null) {
-                                    String avid = avo.optString("id", "");
-                                    if (avid.length() > 0) {
-                                        avu = "https://files.iwara.tv/image/thumbnail/" + avid + "/thumbnail-00.jpg";
-                                    }
-                                }
-                                fresh.add(new String[] { uid, u.optString("name", ""),
-                                        u.optString("username", ""), avu });
-                            }
-                            if (n == 0) done[0] = true;
-                            page[0]++;
-                            ui.post(new Runnable() {
-                                public void run() {
-                                    for (int i = 0; i < fresh.size(); i++) {
-                                        String[] u = fresh.get(i);
-                                        users.add(u);
-                                    }
-                                    uad.notifyDataSetChanged();
-                                    sp.tip.setText("共 " + users.size() + " 个，点一下可查看作品或取关");
-                                }
-                            });
-                        } catch (final Throwable e) {
-                            ui.post(new Runnable() {
-                                public void run() { sp.tip.setText("加载失败：" + String.valueOf(e.getMessage())); }
-                            });
-                        } finally {
-                            busy[0] = false;
-                        }
-                    }
-                }).start();
-            }
-        };
-        loadMore.run();
-
-        sp.list.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
-            public void onScrollStateChanged(android.widget.AbsListView v, int st) { }
-            public void onScroll(android.widget.AbsListView v, int first, int visible, int total) {
-                if (first + visible >= total - 3) loadMore.run();
-            }
-        });
-        sp.list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-            public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
-                if (pos < 0 || pos >= users.size()) return;
-                final String[] u = users.get(pos);
-                new AlertDialog.Builder(MainActivity.this)
-                        .setTitle(u[1] + " (@" + u[2] + ")")
-                        .setItems(new String[] { "查看作品", "取关" },
-                                new DialogInterface.OnClickListener() {
-                                    public void onClick(DialogInterface d, int w) {
-                                        if (w == 0) {
-                                            openAuthor(u[0], u[1], u.length > 3 ? u[3] : null, u[2]);
-                                        } else {
-                                            unfollow(u[0]);
-                                        }
-                                    }
-                                })
-                        .show();
-            }
-        });
-    }
-
-    private void showVideoDetail(final VideoItem src) {
+    void showVideoDetail(final VideoItem src) {
+        android.util.Log.i("iwaraMini", "showVideoDetail id=" + (src == null ? null : src.id)
+                + " inlineSeekStart=" + inlineSeekStart + " miniActive=" + miniActive
+                + " fromDetail=" + miniFromDetail);
+        if (miniActive) closeMini(false);
         subKind = "video";
         currentDetail = src;
         // 继续观看：沿用上次播放位置（换主题恢复时已有 inlineSeekStart，优先用它）
@@ -3061,6 +3159,10 @@ public class MainActivity extends Activity {
 
         // ---------- 小窗播放器 ----------
         final FrameLayout stage = new FrameLayout(this);
+        pipStage = stage;
+        pipBody = body;
+        pipScroll = sc;
+        pipPage = page;
         stage.setBackgroundColor(Color.BLACK);
         final TextureView tee = new TextureView(this);
         stage.addView(tee, new FrameLayout.LayoutParams(
@@ -3276,11 +3378,26 @@ public class MainActivity extends Activity {
         final boolean[] following = { false };
         final String[] authorAva = { null };
 
-        final Player p = new Player(tee);
+        final boolean reuse = reusePlayer != null;
+        final Player p = reuse ? reusePlayer : new Player(tee);
+        if (reuse) p.tv = tee;
+        reusePlayer = null;
         inlinePlayer = p;
+        videoTexture = tee;
         p.onSized = new Runnable() {
             public void run() {
                 try {
+                    if (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode()) {
+                        try {
+                            int ow = p.videoW(), oh = p.videoH();
+                            if (ow > 0 && oh > 0) {
+                                android.app.PictureInPictureParams.Builder pb =
+                                        new android.app.PictureInPictureParams.Builder();
+                                pb.setAspectRatio(new android.util.Rational(ow, oh));
+                                setPictureInPictureParams(pb.build());
+                            }
+                        } catch (Throwable e) { }
+                    }
                     if (p.vw <= 0 || p.vh <= 0) return;
                     int w = stage.getWidth();
                     if (w <= 0) {
@@ -3302,8 +3419,29 @@ public class MainActivity extends Activity {
         final Runnable resolve = new Runnable() {
             public void run() {
                 final int sk = wantSeek[0];
+                android.util.Log.i("iwaraMini", "resolve sk=" + sk + " id=" + (src == null ? null : src.id)
+                        + " reuse=" + reuse);
+                if (reuse) {
+                    // 播放器一直在跑，只是把画面搬回页面
+                    final Runnable[] sw = new Runnable[1];
+                    sw[0] = new Runnable() {
+                        public void run() {
+                            try {
+                                if (tee.getSurfaceTexture() != null) {
+                                    tip.setVisibility(View.GONE);
+                                    p.swapSurface(tee);
+                                } else {
+                                    tee.postDelayed(sw[0], 80);
+                                }
+                            } catch (Throwable e) { }
+                        }
+                    };
+                    tee.post(sw[0]);
+                    return;
+                }
                 // 同一视频刚播过：直接用上次的代理地址，不重新解析
                 if (src.id != null && src.id.equals(LAST_STREAM_ID) && LAST_STREAM_URL != null) {
+                    android.util.Log.i("iwaraMini", "resolve fast-path reused url, sk=" + sk);
                     local[0] = LAST_STREAM_URL;
                     tip.setVisibility(View.GONE);
                     p.openWhenReady(LAST_STREAM_URL, sk);
@@ -3315,27 +3453,51 @@ public class MainActivity extends Activity {
                     public void run() {
                         try {
                             JSONObject v = fetchMeta(src.id);
-                            String[] pick = pickDownload(v, stQ);
-                            if (pick == null) throw new Exception("没有可播放的格式");
-                            final String q = pick[1];
                             int port = ensureProxy();
-                            String token = "d" + System.currentTimeMillis();
-                            routes.put(token, pick[0]);
-                            routeVid.put(token, src.id);
-                            final String u = "http://127.0.0.1:" + port + "/" + token + ".mp4";
-                            local[0] = u;
+                            // 依次尝试：当前画质 → 原画 → 360 → preview，先探活再交给播放器
+                            String[] modes = { stQ, "Source", "360", "preview" };
+                            String[] pick = null;
+                            String u = null;
+                            java.util.HashSet<String> tried = new java.util.HashSet<String>();
+                            for (int mi = 0; mi < modes.length; mi++) {
+                                String mode = modes[mi];
+                                if (!tried.add(mode)) continue;
+                                final int step = mi;
+                                ui.post(new Runnable() {
+                                    public void run() {
+                                        tip.setVisibility(View.VISIBLE);
+                                        tip.setText(step == 0 ? "连接视频源…" : "换一档画质重试…");
+                                    }
+                                });
+                                String[] cand = pickDownload(v, mode);
+                                if (cand == null) continue;
+                                String token = "d" + System.currentTimeMillis() + "_" + mi;
+                                routes.put(token, cand[0]);
+                                routeVid.put(token, src.id);
+                                String candUrl = "http://127.0.0.1:" + port + "/" + token + ".mp4";
+                                if (probeStream(candUrl)) {
+                                    pick = cand;
+                                    u = candUrl;
+                                    break;
+                                }
+                            }
+                            if (pick == null || u == null) throw new Exception("视频源连不上，稍后再试");
+                            final String q = pick[1];
+                            final String streamUrl = u;
+                            local[0] = streamUrl;
                             ui.post(new Runnable() {
                                 public void run() {
                                     tip.setVisibility(View.GONE);
                                     qBtn.setText("Source".equals(q) ? "原画" : q);
                                     LAST_STREAM_ID = src.id;
-                                    LAST_STREAM_URL = u;
-                                    p.openWhenReady(u, sk);
+                                    LAST_STREAM_URL = streamUrl;
+                                    p.openWhenReady(streamUrl, sk);
                                 }
                             });
                         } catch (final Throwable e) {
+                            final String em = String.valueOf(e.getMessage());
                             ui.post(new Runnable() {
-                                public void run() { tip.setText("加载失败：" + String.valueOf(e.getMessage())); }
+                                public void run() { tip.setText("加载失败：" + em); }
                             });
                         }
                     }
@@ -3350,6 +3512,8 @@ public class MainActivity extends Activity {
                     if (stage.getParent() == null) return;
                     int dur = p.getDuration();
                     if (dur > 0) {
+                        // 已经在播：清掉残留的加载提示
+                        if (tip.getVisibility() == View.VISIBLE) tip.setVisibility(View.GONE);
                         int cp = p.getCurrentPosition();
                         seek.setMax(dur);
                         seek.setProgress(cp);
@@ -3512,29 +3676,13 @@ public class MainActivity extends Activity {
 
         if (src.avatar != null) loadAvatar(avImg, src.avatar);
 
-        if (!ACCOUNT_ENABLED) {
-            fav.setText(localIsFav(src.id) ? "已收藏（点击取消）" : "收藏");
-            fav.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View x) {
-                    boolean now = toggleLocalFav(src);
-                    fav.setText(now ? "已收藏（点击取消）" : "收藏");
-                    toast(now ? "已收藏（仅本地）" : "已取消收藏");
-                }
-            });
-        } else {
-            fav.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View x) {
-                    if (!isLogged()) { needLogin(); return; }
-                    toggleFav(src.id, fav, null);
-                }
-            });
-        }
+        account.initFav(fav, src);
 
         // 拉取详情补全标题/作者/日期/收藏状态
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    String v = apiJson("GET", "/video/" + src.id, null, isLogged() ? authAccess : null);
+                    String v = apiJson("GET", "/video/" + src.id, null);
                     final JSONObject o = new JSONObject(v);
                     final JSONObject u = o.optJSONObject("user");
                     final boolean liked = o.optBoolean("liked", false);
@@ -3560,85 +3708,7 @@ public class MainActivity extends Activity {
                                 final String auser = authorUser[0];
                                 final String nmFinal = nm;
                                 if (aid != null) {
-                                    if (!ACCOUNT_ENABLED) {
-                                        final String unameF = auser;
-                                        followBtn.setText(localIsFollow(aid) ? "已关注" : "关注");
-                                        updateFollowBtn(followBtn, localIsFollow(aid));
-                                        followBtn.setOnClickListener(new View.OnClickListener() {
-                                            public void onClick(View x) {
-                                                boolean now = toggleLocalFollow(aid, nmFinal, unameF, authorAva[0]);
-                                                updateFollowBtn(followBtn, now);
-                                                toast(now ? "已关注（仅本地）" : "已取消关注");
-                                            }
-                                        });
-                                    } else if (isLogged()) {
-                                        followBtn.setText(following[0] ? "已关注" : "关注");
-                                        followBtn.setOnClickListener(new View.OnClickListener() {
-                                            public void onClick(View x) {
-                                                final boolean now = following[0];
-                                                new Thread(new Runnable() {
-                                                    public void run() {
-                                                        try {
-                                                            apiJson(now ? "DELETE" : "POST",
-                                                                    "/user/" + aid + "/followers",
-                                                                    now ? null : "{}", authAccess);
-                                                            following[0] = !now;
-                                                            final boolean f = following[0];
-                                                            ui.post(new Runnable() {
-                                                                public void run() {
-                                                                    followBtn.setText(f ? "已关注" : "关注");
-                                                                    android.graphics.drawable.GradientDrawable b2 =
-                                                                            new android.graphics.drawable.GradientDrawable();
-                                                                    b2.setCornerRadius(dp(8));
-                                                                    b2.setColor(f ? (dark ? 0xFF2C2C2C : 0xFFDFDBD5) : cAccent());
-                                                                    followBtn.setBackground(b2);
-                                                                    followBtn.setTextColor(f ? cText() : Color.WHITE);
-                                                                    toast(f ? "已关注" : "已取关");
-                                                                }
-                                                            });
-                                                        } catch (final Throwable e) {
-                                                            ui.post(new Runnable() {
-                                                                public void run() { toast("操作失败：" + String.valueOf(e.getMessage())); }
-                                                            });
-                                                        }
-                                                    }
-                                                }).start();
-                                            }
-                                        });
-                                    }
-                                    followBtn.setOnClickListener(new View.OnClickListener() {
-                                        public void onClick(View x) {
-                                            if (!isLogged()) { needLogin(); return; }
-                                            final boolean now = following[0];
-                                            new Thread(new Runnable() {
-                                                public void run() {
-                                                    try {
-                                                        apiJson(now ? "DELETE" : "POST",
-                                                                "/user/" + aid + "/followers",
-                                                                now ? null : "{}", authAccess);
-                                                        following[0] = !now;
-                                                        final boolean f = following[0];
-                                                        ui.post(new Runnable() {
-                                                            public void run() {
-                                                                followBtn.setText(f ? "已关注" : "关注");
-                                                                android.graphics.drawable.GradientDrawable b2 =
-                                                                        new android.graphics.drawable.GradientDrawable();
-                                                                b2.setCornerRadius(dp(8));
-                                                                b2.setColor(f ? (dark ? 0xFF2C2C2C : 0xFFDFDBD5) : cAccent());
-                                                                followBtn.setBackground(b2);
-                                                                followBtn.setTextColor(f ? cText() : Color.WHITE);
-                                                                toast(f ? "已关注" : "已取关");
-                                                            }
-                                                        });
-                                                    } catch (final Throwable e) {
-                                                        ui.post(new Runnable() {
-                                                            public void run() { toast("操作失败：" + String.valueOf(e.getMessage())); }
-                                                        });
-                                                    }
-                                                }
-                                            }).start();
-                                        }
-                                    });
+                                    account.initFollow(followBtn, following, aid, nmFinal, auser, authorAva[0]);
                                     arow.setOnClickListener(new View.OnClickListener() {
                                         public void onClick(View x) {
                                             openAuthor(aid, nmFinal, authorAva[0], auser);
@@ -3662,14 +3732,6 @@ public class MainActivity extends Activity {
                                 }
                             }
                             stats.setText("播放 " + views + "  ·  点赞 " + likes);
-                            if (isLogged()) {
-                                fav.setText(liked ? "已收藏（点击取消）" : "收藏");
-                                fav.setOnClickListener(new View.OnClickListener() {
-                                    public void onClick(View x) {
-                                        toggleFav(src.id, fav, liked);
-                                    }
-                                });
-                            }
                         }
                     });
                 } catch (Throwable e) { }
@@ -3677,9 +3739,47 @@ public class MainActivity extends Activity {
         }).start();
 
         resolve.run();
+
+        // 起播看门狗：12 秒没准备好就换一条新连接重试；两次还不行给手动重试
+        final Handler wdog = new Handler(Looper.getMainLooper());
+        final int[] wTries = { 0 };
+        final boolean[] wDone = { false };
+        final Runnable wCheck = new Runnable() {
+            public void run() {
+                try {
+                    if (reuse || wDone[0] || stage.getParent() == null) return;
+                    if (p.getDuration() > 0 || p.isPlaying()) { wDone[0] = true; return; }
+                    if (wTries[0] >= 2) {
+                        tip.setVisibility(View.VISIBLE);
+                        tip.setText("加载超时，点这里重试");
+                        return;
+                    }
+                    wTries[0]++;
+                    tip.setVisibility(View.VISIBLE);
+                    tip.setText(wTries[0] == 1 ? "网络较慢，正在重试…" : "再试一次…");
+                    LAST_STREAM_ID = null;
+                    LAST_STREAM_URL = null;
+                    resolve.run();
+                } catch (Throwable e) { }
+                wdog.postDelayed(this, 12000);
+            }
+        };
+        if (!reuse) wdog.postDelayed(wCheck, 12000);
+        tip.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                wTries[0] = 0;
+                wDone[0] = false;
+                LAST_STREAM_ID = null;
+                LAST_STREAM_URL = null;
+                tip.setVisibility(View.VISIBLE);
+                tip.setText("加载中…");
+                resolve.run();
+            }
+        });
     }
 
     private Player inlinePlayer;
+    private Player reusePlayer;
 
     private float currentBrightness() {
         try {
@@ -3721,36 +3821,6 @@ public class MainActivity extends Activity {
         }
     }
 
-
-    private void toggleFav(final String id, final Button btn, Boolean knownLiked) {
-        final boolean[] liked = { Boolean.TRUE.equals(knownLiked) };
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    boolean cur = liked[0];
-                    if (knownLiked == null) {
-                        try {
-                            String v = apiJson("GET", "/video/" + id, null, authAccess);
-                            cur = new JSONObject(v).optBoolean("liked", false);
-                        } catch (Throwable e) { }
-                    }
-                    apiJson(cur ? "DELETE" : "POST", "/video/" + id + "/like",
-                            cur ? null : "{}", authAccess);
-                    final boolean now = !cur;
-                    ui.post(new Runnable() {
-                        public void run() {
-                            btn.setText(now ? "已收藏（点击取消）" : "收藏");
-                            toast(now ? "已收藏" : "已取消收藏");
-                        }
-                    });
-                } catch (final Throwable e) {
-                    ui.post(new Runnable() {
-                        public void run() { toast("操作失败：" + String.valueOf(e.getMessage())); }
-                    });
-                }
-            }
-        }).start();
-    }
 
     private static String fmtShort(int ms) {
         int s = Math.max(0, ms / 1000);
@@ -3850,7 +3920,7 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private class FollowAdapter extends BaseAdapter {
+    class FollowAdapter extends BaseAdapter {
         private final List<String[]> data;
         FollowAdapter(List<String[]> d) { data = d; }
         public int getCount() { return data.size(); }
@@ -3947,11 +4017,11 @@ public class MainActivity extends Activity {
 
     private String lastAuthorId, lastAuthorName, lastAuthorAvatar;
 
-    private void openAuthor(final String uid, final String name, final String avatar) {
+    void openAuthor(final String uid, final String name, final String avatar) {
         openAuthor(uid, name, avatar, null);
     }
 
-    private void openAuthor(final String uid, final String name, final String avatar, final String username) {
+    void openAuthor(final String uid, final String name, final String avatar, final String username) {
         subKind = "author";
         lastAuthorId = uid;
         lastAuthorName = name;
@@ -4028,71 +4098,7 @@ public class MainActivity extends Activity {
             arow.addView(afollow, new LinearLayout.LayoutParams(dp(72), dp(32)));
 
             final boolean[] af = { false };
-            afollow.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View x) {
-                    if (!ACCOUNT_ENABLED) {
-                        af[0] = toggleLocalFollow(uid, name, username, avatar);
-                        updateFollowBtn(afollow, af[0]);
-                        toast(af[0] ? "已关注（仅本地）" : "已取消关注");
-                        return;
-                    }
-                    if (!isLogged()) { needLogin(); return; }
-                    final boolean now = af[0];
-                    new Thread(new Runnable() {
-                        public void run() {
-                            try {
-                                apiJson(now ? "DELETE" : "POST", "/user/" + uid + "/followers",
-                                        now ? null : "{}", authAccess);
-                                af[0] = !now;
-                                final boolean f2 = af[0];
-                                ui.post(new Runnable() {
-                                    public void run() {
-                                        afollow.setText(f2 ? "已关注" : "关注");
-                                        android.graphics.drawable.GradientDrawable b2 =
-                                                new android.graphics.drawable.GradientDrawable();
-                                        b2.setCornerRadius(dp(8));
-                                        b2.setColor(f2 ? (dark ? 0xFF2C2C2C : 0xFFDFDBD5) : cAccent());
-                                        afollow.setBackground(b2);
-                                        afollow.setTextColor(f2 ? cText() : Color.WHITE);
-                                        toast(f2 ? "已关注" : "已取关");
-                                    }
-                                });
-                            } catch (final Throwable e) {
-                                ui.post(new Runnable() {
-                                    public void run() { toast("操作失败：" + String.valueOf(e.getMessage())); }
-                                });
-                            }
-                        }
-                    }).start();
-                }
-            });
-
-            if (!ACCOUNT_ENABLED) {
-                af[0] = localIsFollow(uid);
-                updateFollowBtn(afollow, af[0]);
-            } else if (isLogged() && username != null && username.length() > 0) {
-                new Thread(new Runnable() {
-                    public void run() {
-                        try {
-                            String pr = apiJson("GET", "/profile/" + username, null, authAccess);
-                            JSONObject uj = new JSONObject(pr).optJSONObject("user");
-                            final boolean fol = uj != null && uj.optBoolean("following", false);
-                            af[0] = fol;
-                            ui.post(new Runnable() {
-                                public void run() {
-                                    afollow.setText(fol ? "已关注" : "关注");
-                                    android.graphics.drawable.GradientDrawable b2 =
-                                            new android.graphics.drawable.GradientDrawable();
-                                    b2.setCornerRadius(dp(8));
-                                    b2.setColor(fol ? (dark ? 0xFF2C2C2C : 0xFFDFDBD5) : cAccent());
-                                    afollow.setBackground(b2);
-                                    afollow.setTextColor(fol ? cText() : Color.WHITE);
-                                }
-                            });
-                        } catch (Throwable e) { }
-                    }
-                }).start();
-            }
+            account.initFollow(afollow, af, uid, name, username, avatar);
             sp.root.addView(arow, 1, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
             Bitmap hit = avatarThumbs.get(avatar);
@@ -4131,7 +4137,7 @@ public class MainActivity extends Activity {
                     public void run() {
                         try {
                             String r = apiJson("GET", "/videos?user=" + uid + "&page=" + page[0]
-                                    + "&limit=36&sort=" + sort[0], null, isLogged() ? authAccess : null);
+                                    + "&limit=36&sort=" + sort[0], null);
                             JSONArray arr = new JSONObject(r).optJSONArray("results");
                             final List<VideoItem> got = parseItems(arr == null ? new JSONArray() : arr);
                             if (got.isEmpty()) done[0] = true;
@@ -4224,21 +4230,6 @@ public class MainActivity extends Activity {
         loadMore.run();
     }
 
-    private void unfollow(final String uid) {
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    apiJson("DELETE", "/user/" + uid + "/followers", null, authAccess);
-                    toast("已取关");
-                } catch (final Throwable e) {
-                    ui.post(new Runnable() {
-                        public void run() { toast("取关失败：" + String.valueOf(e.getMessage())); }
-                    });
-                }
-            }
-        }).start();
-    }
-
     // ---------- 设置页 ----------
 
     private TextView sectionLabel(String text) {
@@ -4259,7 +4250,7 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private android.graphics.drawable.GradientDrawable flatBg() {
+    android.graphics.drawable.GradientDrawable flatBg() {
         android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
         bg.setColor(dark ? 0xFF2C2C2C : 0xFFDFDBD5);
         bg.setCornerRadius(dp(10));
@@ -4342,6 +4333,18 @@ public class MainActivity extends Activity {
                             }
                         })
                         .show();
+            }
+        }));
+
+        v.addView(sectionLabel("播放"));
+        final TextView pipText = bodyLabel(pipEnabled() ? "小窗播放：已开启（退出视频页悬浮 + 按 Home 画中画）" : "小窗播放：已关闭");
+        v.addView(pipText);
+        addRow(v, flatButton("小窗播放（悬浮 / 画中画）", new View.OnClickListener() {
+            public void onClick(View x) {
+                boolean on = !prefs.getBoolean("pip", true);
+                prefs.edit().putBoolean("pip", on).apply();
+                pipText.setText(on ? "小窗播放：已开启（退出视频页悬浮 + 按 Home 画中画）" : "小窗播放：已关闭");
+                toast(on ? "已开启小窗播放" : "已关闭小窗播放");
             }
         }));
 
@@ -4935,6 +4938,7 @@ public class MainActivity extends Activity {
                 public void run() {
                     try { adapter.notifyDataSetChanged(); } catch (Throwable e) { }
                     try { searchAdapter.notifyDataSetChanged(); } catch (Throwable e) { }
+                    try { if (rankAdapter != null) rankAdapter.notifyDataSetChanged(); } catch (Throwable e) { }
                     refreshAccount();
                 }
             });
@@ -5122,11 +5126,12 @@ public class MainActivity extends Activity {
 
         LinearLayout pager = new LinearLayout(this);
         pager.setOrientation(LinearLayout.HORIZONTAL);
-        pager.setPadding(0, dp(8), 0, 0);
+        // 左侧只让出胶囊圆钮的宽度，尽量靠左；底部补 5dp 让中心线和底部栏对齐
+        pager.setPadding(dp(38), dp(8), 0, dp(5));
         pager.setGravity(Gravity.CENTER_VERTICAL);
 
         Button prev = new Button(this);
-        styleFlat(prev, "←", 15);
+        styleFlat(prev, "‹", 16);
         prev.setTextColor(cText());
         prev.setBackground(flatBg());
 
@@ -5146,19 +5151,22 @@ public class MainActivity extends Activity {
         }
 
         Button next = new Button(this);
-        styleFlat(next, "→", 15);
+        styleFlat(next, "›", 16);
         next.setTextColor(cText());
         next.setBackground(flatBg());
 
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(46), dp(38));
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(dp(38), dp(34));
+        alp.rightMargin = dp(3);
         pager.addView(prev, alp);
         for (int i = 0; i < nums.length; i++) {
-            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, dp(34), 1f);
             nlp.leftMargin = dp(3);
             nlp.rightMargin = dp(3);
             pager.addView(nums[i], nlp);
         }
-        pager.addView(next, new LinearLayout.LayoutParams(dp(46), dp(38)));
+        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(dp(38), dp(34));
+        xlp.leftMargin = dp(3);
+        pager.addView(next, xlp);
         pagerBar = pager;
         pager.setVisibility(View.GONE);
         v.addView(pager);
@@ -5282,7 +5290,7 @@ public class MainActivity extends Activity {
         row3.setOrientation(LinearLayout.HORIZONTAL);
         row3.setPadding(0, dp(8), 0, dp(4));
         Button refresh = new Button(this);
-        styleFlat(refresh, "生成榜单", 13);
+        styleFlat(refresh, "刷新榜单", 13);
         refresh.setTextColor(Color.parseColor("#FFFFFF"));
         android.graphics.drawable.GradientDrawable rbg2 = flatBg();
         rbg2.setColor(cAccent());
@@ -5313,7 +5321,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         rankMore = new Button(this);
-        styleFlat(rankMore, "显示更多", 13);
+        styleFlat(rankMore, "加载更多", 13);
         rankMore.setTextColor(cText());
         rankMore.setBackground(flatBg());
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
@@ -5580,6 +5588,7 @@ public class MainActivity extends Activity {
                 rankResults.clear();
                 int take = Math.min(target, rankAll.size());
                 if (take > 0) rankResults.addAll(rankAll.subList(0, take));
+                if (rankAdapter != null) rankAdapter.notifyDataSetChanged();
                 rankRunning = false;
                 updateRankStatus();
                 loadThumbsFor(rankResults);
@@ -5599,11 +5608,11 @@ public class MainActivity extends Activity {
             if (empty && !rankRunning) {
                 String hint;
                 if ("today".equals(rankWindow)) {
-                    hint = "最近 24 小时也没有较新的内容\n点「生成榜单」重新抓取，或看看「本周」";
+                    hint = "最近 24 小时也没有较新的内容\n点「刷新榜单」重新抓取，或看看「本周」";
                 } else if ("week".equals(rankWindow)) {
-                    hint = "本周还没有符合的内容\n可以切到「今年」或点「生成榜单」重新抓取";
+                    hint = "本周还没有符合的内容\n可以切到「今年」或点「刷新榜单」重新抓取";
                 } else {
-                    hint = "没有抓到符合条件的内容\n点「生成榜单」重新抓取";
+                    hint = "没有抓到符合条件的内容\n点「刷新榜单」重新抓取";
                 }
                 rankEmpty.setText(hint);
                 rankEmpty.setVisibility(View.VISIBLE);
@@ -6227,7 +6236,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private List<VideoItem> parseItems(JSONArray arr) throws Exception {
+    List<VideoItem> parseItems(JSONArray arr) throws Exception {
         List<VideoItem> out = new ArrayList<VideoItem>();
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.getJSONObject(i);
@@ -6283,7 +6292,7 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private Bitmap fetchBitmap(String url) throws Exception {
+    Bitmap fetchBitmap(String url) throws Exception {
         return fetchBitmapIn(url, "thumbs_net");
     }
 
@@ -6319,7 +6328,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private class SearchAdapter extends BaseAdapter {
+    class SearchAdapter extends BaseAdapter {
         private final List<VideoItem> data;
         SearchAdapter() { data = results; }
         SearchAdapter(List<VideoItem> d) { data = d; }
@@ -6407,7 +6416,7 @@ public class MainActivity extends Activity {
 
     private JSONObject fetchMeta(String id) throws Exception {
         JSONObject v = new JSONObject(
-                apiJson("GET", "/video/" + id, null, isLogged() ? authAccess : null));
+                apiJson("GET", "/video/" + id, null));
         if (v.has("message") && v.optString("message").length() > 0) {
             throw new Exception("Iwara 说：" + v.optString("message"));
         }
@@ -6439,7 +6448,6 @@ public class MainActivity extends Activity {
 
         Map<String, String> h = new HashMap<String, String>();
         h.put("X-Version", sha1(uuid + "_" + expires + "_" + SALT));
-        if (isLogged()) h.put("Authorization", "Bearer " + authAccess);
         JSONArray arr = new JSONArray(httpText(fileUrl, h));
 
         int want = rankOf(mode);
@@ -6574,19 +6582,35 @@ public class MainActivity extends Activity {
     }
 
     // TextureView 才能真旋转：SurfaceView 的画面是独立图层，setRotation 对它无效
+    // ---- 所有 MediaPlayer 调用都排到这条独立线程，主线程永不阻塞在 mediaserver ----
+    private HandlerThread mpThread;
+    private Handler mpHandler;
+
+    Handler mp() {
+        if (mpHandler == null) {
+            mpThread = new HandlerThread("iwara-mp");
+            mpThread.start();
+            mpHandler = new Handler(mpThread.getLooper());
+        }
+        return mpHandler;
+    }
+
     private class Player implements MediaController.MediaPlayerControl {
-        final TextureView tv;
-        MediaPlayer mp;
-        int vw, vh;
+        volatile TextureView tv;
+        volatile MediaPlayer mp;      // 只在媒体线程上操作
+        volatile int vw, vh;
+        volatile int cPos, cDur;
+        volatile boolean cPlaying;
+        volatile boolean completed;
         Runnable onSized;
+        Runnable onOpen;
         String lastUrl;
         int lastSeek;
-        boolean completed;
         int errCount;
         long openedAt;
-        long lastPosTime;
-        int lastPos;
-        Runnable onOpen;
+        volatile int lastPos = -1;
+        volatile long lastPosTime;
+        private boolean polling;
 
         Player(TextureView t) { tv = t; }
 
@@ -6604,86 +6628,217 @@ public class MainActivity extends Activity {
             });
         }
 
+        void swapSurface(final TextureView t) {
+            mp().post(new Runnable() {
+                public void run() {
+                    try {
+                        MediaPlayer m = mp;
+                        boolean ok = m != null && t.getSurfaceTexture() != null;
+                        if (ok) m.setSurface(new Surface(t.getSurfaceTexture()));
+                        android.util.Log.i("iwaraMini", "swapSurface ok=" + ok + " mp=" + (m != null)
+                                + " st=" + (t.getSurfaceTexture() != null));
+                    } catch (Throwable e) {
+                        android.util.Log.i("iwaraMini", "swapSurface err " + e);
+                    }
+                }
+            });
+        }
+
+        void syncSurface(final TextureView t, final int pos) {
+            mp().post(new Runnable() {
+                public void run() {
+                    try {
+                        MediaPlayer m = mp;
+                        if (m == null || t.getSurfaceTexture() == null) return;
+                        boolean wasPlaying = false;
+                        try { wasPlaying = m.isPlaying(); } catch (Throwable e) { }
+                        try { m.pause(); } catch (Throwable e) { }
+                        m.setSurface(new Surface(t.getSurfaceTexture()));
+                        if (pos > 0) {
+                            try {
+                                if (Build.VERSION.SDK_INT >= 26) m.seekTo(pos, MediaPlayer.SEEK_CLOSEST);
+                                else m.seekTo(pos);
+                            } catch (Throwable e) { }
+                        }
+                        if (wasPlaying) {
+                            try { m.start(); } catch (Throwable e) { }
+                        }
+                    } catch (Throwable e) { }
+                }
+            });
+        }
+
+        int videoW() { return vw; }
+
+        int videoH() { return vh; }
+
         void open(final String url, final int seekTo) {
-            release();
             lastUrl = url;
             lastSeek = seekTo;
             completed = false;
             openedAt = System.currentTimeMillis();
-            lastPosTime = System.currentTimeMillis();
-            lastPos = -1;
+            cPos = seekTo > 0 ? seekTo : 0;
+            cDur = 0;
+            cPlaying = false;
             if (onOpen != null) onOpen.run();
+            mp().post(new Runnable() {
+                public void run() { openOnMedia(url, seekTo); }
+            });
+        }
+
+        private void openOnMedia(String url, int seekTo) {
+            android.util.Log.i("iwaraMini", "openOnMedia seekTo=" + seekTo + " url=" + url);
+            releaseOnMedia();
             try {
+                final SurfaceTexture st = tv.getSurfaceTexture();
+                if (st == null) return;
                 MediaPlayer m = new MediaPlayer();
                 m.setAudioStreamType(AudioManager.STREAM_MUSIC);
-                m.setSurface(new Surface(tv.getSurfaceTexture()));
+                m.setSurface(new Surface(st));
                 m.setDataSource(MainActivity.this, Uri.parse(url));
+                final int wantSeek = seekTo;
                 m.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
                     public void onPrepared(MediaPlayer m2) {
+                        android.util.Log.i("iwaraMini", "onPrepared wantSeek=" + wantSeek + " dur=" + m2.getDuration());
                         mp = m2;
                         vw = m2.getVideoWidth();
                         vh = m2.getVideoHeight();
-                        if (onSized != null) onSized.run();
-                        if (seekTo > 0) {
-                            try { m2.seekTo(seekTo); } catch (Throwable e) { }
+                        cDur = safeDuration(m2);
+                        if (wantSeek > 0) {
+                            try { m2.seekTo(wantSeek); } catch (Throwable e) { }
                         }
-                        try { m2.start(); } catch (Throwable e) { }
-                        if (playSpeed != 1f) {
-                            new Handler().postDelayed(new Runnable() {
-                                public void run() { applySpeed(mp, playSpeed); }
-                            }, 300);
-                        }
+                        try { m2.start(); cPlaying = true; } catch (Throwable e) { }
+                        if (playSpeed != 1f) applySpeed(m2, playSpeed);
+                        final Runnable sized = onSized;
+                        if (sized != null) ui.post(sized);
+                        startPoll();
                     }
                 });
                 m.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
-                    public void onCompletion(MediaPlayer m2) { completed = true; }
+                    public void onCompletion(MediaPlayer m2) { completed = true; cPlaying = false; }
                 });
                 m.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                    public boolean onError(MediaPlayer m2, int what, int extra) {
+                    public boolean onError(MediaPlayer m2, final int what, final int extra) {
                         // -38：在线转发链路的一次瞬时中断，画面通常还在继续，忽略
                         if (what == -38 || extra == -38) return true;
                         long age = System.currentTimeMillis() - openedAt;
-                        if (age < 1500) return true;      // 刚绑定 surface 时的瞬时报错，忽略
-                        if (errCount < 1 && lastUrl != null) {
+                        if (age < 1500) return true;
+                        final String u = lastUrl;
+                        final int back = cPos > 0 ? cPos : lastSeek;
+                        if (errCount < 1 && u != null) {
                             errCount++;
-                            int pos = 0;
-                            try { pos = m2.getCurrentPosition(); } catch (Throwable e) { }
-                            if (pos <= 0) pos = lastSeek;
-                            final int seekBack = pos;
-                            new Handler().postDelayed(new Runnable() {
-                                public void run() { open(lastUrl, seekBack); }
+                            new Handler(mpThread.getLooper()).postDelayed(new Runnable() {
+                                public void run() { open(u, back); }
                             }, 500);
                         } else {
-                            toast("播放器报错 " + what + "/" + extra);
+                            ui.post(new Runnable() {
+                                public void run() { toast("播放器报错 " + what + "/" + extra); }
+                            });
                         }
                         return true;
                     }
                 });
                 m.prepareAsync();
                 mp = m;
-            } catch (Throwable e) {
-                toast("放不起来：" + String.valueOf(e.getMessage()));
+            } catch (final Throwable e) {
+                ui.post(new Runnable() {
+                    public void run() { toast("放不起来：" + String.valueOf(e.getMessage())); }
+                });
             }
+        }
+
+        private int safeDuration(MediaPlayer m) {
+            try { return m.getDuration(); } catch (Throwable e) { return 0; }
+        }
+
+        private void startPoll() {
+            if (polling) return;
+            polling = true;
+            mp().postDelayed(new Runnable() {
+                public void run() {
+                    MediaPlayer m = mp;
+                    if (m == null) { polling = false; return; }
+                    try {
+                        cDur = m.getDuration();
+                        cPos = m.getCurrentPosition();
+                        cPlaying = m.isPlaying();
+                    } catch (Throwable e) { }
+                    if (miniActive) {
+                        android.util.Log.i("iwaraMini", "poll pos=" + cPos + " dur=" + cDur
+                                + " playing=" + cPlaying + " mini=" + (miniTv != null));
+                    }
+                    if (mp != null) mp().postDelayed(this, 500);
+                    else polling = false;
+                }
+            }, 300);
         }
 
         void release() {
-            if (mp != null) {
-                try { mp.release(); } catch (Throwable e) { }
-                mp = null;
+            mp().post(new Runnable() { public void run() { releaseOnMedia(); } });
+        }
+
+        private void releaseOnMedia() {
+            MediaPlayer m = mp;
+            mp = null;
+            cPlaying = false;
+            if (m != null) {
+                try { m.release(); } catch (Throwable e) { }
             }
         }
 
-        public void start() { try { if (mp != null) mp.start(); } catch (Throwable e) { } }
-        public void pause() { try { if (mp != null) mp.pause(); } catch (Throwable e) { } }
-        public int getDuration() { try { return mp != null ? mp.getDuration() : 0; } catch (Throwable e) { return 0; } }
-        public int getCurrentPosition() { try { return mp != null ? mp.getCurrentPosition() : 0; } catch (Throwable e) { return 0; } }
-        public void seekTo(int pos) { try { if (mp != null) mp.seekTo(pos); } catch (Throwable e) { } }
-        public boolean isPlaying() { try { return mp != null && mp.isPlaying(); } catch (Throwable e) { return false; } }
+        public void start() {
+            android.util.Log.i("iwaraMini", "start() caller=" + caller());
+            mp().post(new Runnable() {
+                public void run() { try { if (mp != null) { mp.start(); cPlaying = true; } } catch (Throwable e) { } }
+            });
+        }
+
+        public void pause() {
+            android.util.Log.i("iwaraMini", "pause() caller=" + caller());
+            mp().post(new Runnable() {
+                public void run() {
+                    try { if (mp != null) { mp.pause(); cPlaying = false; } } catch (Throwable e) { }
+                }
+            });
+        }
+
+        String caller() {
+            StackTraceElement[] st = new Throwable().getStackTrace();
+            StringBuilder sb = new StringBuilder();
+            for (int i = 3; i < st.length && i < 7; i++) {
+                sb.append(st[i].getClassName()).append('.').append(st[i].getMethodName()).append(' ');
+            }
+            return sb.toString();
+        }
+
+        public int getDuration() { return cDur; }
+
+        public int getCurrentPosition() { return cPos; }
+
+        void setSpeed(final float v) {
+            mp().post(new Runnable() {
+                public void run() { try { if (mp != null) applySpeed(mp, v); } catch (Throwable e) { } }
+            });
+        }
+
+        public void seekTo(final int pos) {
+            cPos = pos;
+            mp().post(new Runnable() {
+                public void run() { try { if (mp != null) mp.seekTo(pos); } catch (Throwable e) { } }
+            });
+        }
+
+        public boolean isPlaying() { return cPlaying; }
+
         public int getBufferPercentage() { return 0; }
+
         public boolean canPause() { return true; }
+
         public boolean canSeekBackward() { return true; }
+
         public boolean canSeekForward() { return true; }
-        public int getAudioSessionId() { try { return mp != null ? mp.getAudioSessionId() : 0; } catch (Throwable e) { return 0; } }
+
+        public int getAudioSessionId() { return 0; }
     }
 
     private void switchQuality(final String vid, final String mode, final int pos, final Player p) {
@@ -7045,7 +7200,7 @@ public class MainActivity extends Activity {
                 public void run() {
                     try {
                         longFired[0] = true;
-                        applySpeed(p.mp, 4f);
+                        p.setSpeed(4f);
                     } catch (Throwable e) { }
                 }
             };
@@ -7116,7 +7271,7 @@ public class MainActivity extends Activity {
                                 && Math.abs(dx) > dp(24) && Math.abs(dx) > Math.abs(dy)) {
                             swSeek[0] = true;
                             lpHandler.removeCallbacks(longPress);
-                            applySpeed(p.mp, playSpeed);
+                            p.setSpeed(playSpeed);
                         }
                         if (swSeek[0]) {
                             int dur = Math.max(1, p.getDuration());
@@ -7153,7 +7308,7 @@ public class MainActivity extends Activity {
                         }
                         if (longFired[0]) {
                             longFired[0] = false;
-                            applySpeed(p.mp, playSpeed);
+                            p.setSpeed(playSpeed);
                         } else {
                             long now = System.currentTimeMillis();
                             if (now - lastTapTime[0] < 300
@@ -7177,7 +7332,7 @@ public class MainActivity extends Activity {
                         }
                         if (longFired[0]) {
                             longFired[0] = false;
-                            applySpeed(p.mp, playSpeed);
+                            p.setSpeed(playSpeed);
                         }
                         return true;
                     }
@@ -7242,7 +7397,7 @@ public class MainActivity extends Activity {
                         public void onClick(DialogInterface dd, int w) {
                             playSpeed = spdVals[w];
                             spdBtn.setText(spdLabels[w]);
-                            applySpeed(p.mp, playSpeed);
+                            p.setSpeed(playSpeed);
                         }
                     });
                 }
@@ -7435,6 +7590,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 先探一下本地代理有没有可用数据，避免把播放器挂在死链上 */
+    private boolean probeStream(String url) {
+        java.net.Socket sk = null;
+        try {
+            java.net.URL u = new java.net.URL(url);
+            sk = new java.net.Socket();
+            sk.connect(new java.net.InetSocketAddress("127.0.0.1", u.getPort()), 3000);
+            sk.setSoTimeout(15000);
+            String req = "GET " + u.getPath() + " HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                    + "Range: bytes=0-1\r\nConnection: close\r\n\r\n";
+            sk.getOutputStream().write(req.getBytes("UTF-8"));
+            String line = readLine(sk.getInputStream());
+            return line != null && (line.contains(" 200 ") || line.contains(" 206 "));
+        } catch (Throwable e) {
+            return false;
+        } finally {
+            try { if (sk != null) sk.close(); } catch (Throwable e) { }
+        }
+    }
+
     private void startStream(final Stream st) {
         Thread t = new Thread(new Runnable() {
             public void run() {
@@ -7532,7 +7707,7 @@ public class MainActivity extends Activity {
         }
 
         long waited = 0;
-        while (waited < 6000) {
+        while (waited < 25000) {
             synchronized (st.lock) {
                 if (st.total > 0 || st.failed) break;
             }
@@ -7540,7 +7715,19 @@ public class MainActivity extends Activity {
             waited += 50;
         }
         long total;
-        synchronized (st.lock) { total = st.total; st.lastUsed = System.currentTimeMillis(); }
+        boolean failed;
+        synchronized (st.lock) {
+            total = st.total;
+            failed = st.failed;
+            st.lastUsed = System.currentTimeMillis();
+        }
+        if (total <= 0 && (failed || waited >= 25000)) {
+            // 上游 6 秒内没给出有效响应：直接让播放器报错走重试，别让它一直转圈
+            String msg = "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            out.write(msg.getBytes("UTF-8"));
+            out.flush();
+            return;
+        }
 
         long rel = reqStart - st.startOffset;
         boolean partial = reqStart > 0;

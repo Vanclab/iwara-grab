@@ -1,8 +1,18 @@
 #!/bin/bash
 set -e
 SDK=/usr/lib/android-sdk
-AJ="$SDK/platforms/android-23/android.jar"
+AJ="$SDK/platforms/android-29/android.jar"
 BT="$SDK/build-tools/debian"
+# 用法：./build.sh         → 无登录版
+#       ./build.sh login   → 登录版（换成 variants/AccountProviderLogin.java）
+VARIANT="${1:-nologin}"
+if [ "$VARIANT" = "login" ]; then
+  cp variants/AccountProviderLogin.java src/com/eni/iwara/AccountProviderImpl.java
+  echo "构建：登录版"
+else
+  cp variants/AccountProviderNoLogin.java src/com/eni/iwara/AccountProviderImpl.java
+  echo "构建：无登录版"
+fi
 OUT=build
 rm -rf "$OUT"; mkdir -p "$OUT/classes" "$OUT/compiled"
 echo "[1/6] aapt2 compile"
@@ -11,7 +21,7 @@ echo "[2/6] aapt2 link"
 "$BT/aapt2" link -o "$OUT/base.apk" -I "$AJ" \
   --manifest AndroidManifest.xml \
   --min-sdk-version 23 --target-sdk-version 29 \
-  --version-code 142 --version-name 6.6.2 \
+  --version-code 188 --version-name 6.10.9 \
   "$OUT/compiled/res.zip"
 echo "[3/6] javac"
 javac --release 8 -nowarn -cp "$AJ" -d "$OUT/classes" $(find src -name '*.java') 2>&1 | grep -v "^Note:" || true
