@@ -113,7 +113,6 @@ public class MainActivity extends Activity {
     private LinearLayout homeView;
     private View settingsView;
     private View accountView;
-    private View favView, followView;
     private FrameLayout subHost;
     private boolean inSubPage = false;
     private TextView setDirText, setCacheText, setStreamCacheText, setVersionText, setLatestText;
@@ -135,28 +134,10 @@ public class MainActivity extends Activity {
     private ScrollView pipScroll;
     private View pipPage;
     private final Map<View, Integer> pipHidden = new HashMap<View, Integer>();
-    private static boolean KEEP_UI_STATE = false;
-    // 主题切换时把正在播放的播放器原样带到新界面，避免重新加载
+    // 全屏/画中画之间搬运同一个播放器，避免二次解码
     private static Player KEEP_PLAYER;
     private static String KEEP_PLAYER_ID;
-    private static int KEEP_PLAYER_POS;
-    private static int KEEP_SCROLL_SEARCH = -1;
-    private static int KEEP_SCROLL_RANK = -1;
 
-    static class SearchState {
-        List<VideoItem> all;
-        int pageIndex, knownTotal, fetchPage;
-        boolean hasMore;
-        String filter, label, query, path, mode, sort, text;
-    }
-    private static SearchState SAVED_SEARCH = null;
-    private static String SAVED_SUB = null;
-    private static java.util.ArrayList<String[]> SAVED_SUB_STACK = null;
-    private static VideoItem SAVED_DETAIL = null;
-    private static int SAVED_POS = 0;
-    private static String SAVED_AUTHOR_ID = null;
-    private static String SAVED_AUTHOR_NAME = null;
-    private static String SAVED_AUTHOR_AVATAR = null;
 
     private static String LAST_STREAM_ID = null;
     private static String LAST_STREAM_URL = null;
@@ -189,19 +170,16 @@ public class MainActivity extends Activity {
     private SearchAdapter searchAdapter;
     private final List<VideoItem> results = new ArrayList<VideoItem>();
     static final Map<String, Bitmap> searchThumbs = new HashMap<String, Bitmap>();
-    // 作者页作品的内存快照：换主题重建时直接复用，不再联网
+    // 作者页作品的内存快照：再次进入同一个作者直接复用，不再联网
     static final Map<String, List<VideoItem>> AUTHOR_CACHE = new HashMap<String, List<VideoItem>>();
     final Map<String, Bitmap> avatarThumbs = new HashMap<String, Bitmap>();
-    private int searchPage = 0;
     private final List<VideoItem> allResults = new ArrayList<VideoItem>();
     private int pageIndex = 0;
-    private int totalPages = 1;
     private Button page1, page2, page3, page4, page5;
     private Button modeTitle, modeTag, modeAuthor, modeLink;
     private String searchMode = "title";
     private volatile String fetchPath = "videos";
     private volatile int knownTotal = -1;
-    private volatile boolean rankExtended = false;
     private View rankingView;
     private Button winToday, winWeek, metLikes, metViews;
     private ListView rankList;
@@ -249,7 +227,7 @@ public class MainActivity extends Activity {
     private final java.util.LinkedHashMap<String, Job> jobs =
             new java.util.LinkedHashMap<String, Job>();
     static volatile MainActivity INSTANCE = null;
-    // 日夜切换的径向揭示：recreate 前抓一帧旧界面，重建后盖在顶层收缩揭开
+    // 日夜切换的径向揭示：原地换色前抓一帧旧界面，盖在顶层收缩揭开
     private boolean themeAnimating;
     private static boolean THEME_IN_ANIM;
     private static Bitmap THEME_SNAP;
@@ -281,11 +259,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
-        boolean keepState = KEEP_UI_STATE;
-        KEEP_UI_STATE = false;
-        if (!keepState) {
-            prefs.edit().remove("stext").remove("tab").apply();
-        }
+        prefs.edit().remove("stext").remove("tab").apply();
         dark = prefs.getBoolean("dark", false);
         setTheme(dark ? android.R.style.Theme_Material_NoActionBar
                 : android.R.style.Theme_Material_Light_NoActionBar);
@@ -515,77 +489,7 @@ public class MainActivity extends Activity {
         searchMode = prefs.getString("smode", "title");
         searchSort = prefs.getString("ssort", "relevance");
         loadQueue();
-        showTab(keepState ? prefs.getInt("tab", 0) : 0);
-        if (keepState) {
-            try {
-                if (prefs.getInt("tab", 0) == 1 && SAVED_SEARCH != null) {
-                    restoreSearchState();
-                }
-            } catch (Throwable e) { }
-            final String subR = SAVED_SUB;
-            final VideoItem det = SAVED_DETAIL;
-            final int pos = SAVED_POS;
-            final java.util.ArrayList<String[]> stackR = SAVED_SUB_STACK;
-            SAVED_SUB = null;
-            SAVED_SUB_STACK = null;
-            if (subR != null || (stackR != null && !stackR.isEmpty())) {
-                ui.postDelayed(new Runnable() {
-                    public void run() {
-                        try {
-                            if (stackR != null && !stackR.isEmpty()) {
-                                for (int si = 0; si < stackR.size(); si++) {
-                                    String[] d = stackR.get(si);
-                                    if (d == null || d.length == 0) continue;
-                                    String kind = d[0];
-                                    if ("fav".equals(kind)) openFavorites();
-                                    else if ("follow".equals(kind)) openFollowing();
-                                    else if ("author".equals(kind) && d.length > 1) {
-                                        openAuthor(d[1], d[2], d[3] == null || d[3].length() == 0 ? null : d[3],
-                                                d.length > 4 ? d[4] : null);
-                                    } else if ("video".equals(kind) && d.length > 1) {
-                                        VideoItem vv = new VideoItem();
-                                        vv.id = d[1];
-                                        vv.title = d[2];
-                                        vv.uploader = d[3];
-                                        vv.date = d[4];
-                                        vv.thumb = d[5] == null || d[5].length() == 0 ? null : d[5];
-                                        vv.avatar = d[6] == null || d[6].length() == 0 ? null : d[6];
-                                        inlineSeekStart = pos;
-                                        showVideoDetail(vv);
-                                    }
-                                }
-                            } else if ("fav".equals(subR)) openFavorites();
-                            else if ("follow".equals(subR)) openFollowing();
-                            else if ("author".equals(subR) && SAVED_AUTHOR_ID != null) {
-                                openAuthor(SAVED_AUTHOR_ID, SAVED_AUTHOR_NAME, SAVED_AUTHOR_AVATAR);
-                            } else if ("video".equals(subR) && det != null) {
-                                inlineSeekStart = pos;
-                                showVideoDetail(det);
-                            }
-                        } catch (Throwable e) { }
-                    }
-                }, 150);
-            }
-        }
-
-        if (keepState) {
-            ui.postDelayed(new Runnable() {
-                public void run() {
-                    try {
-                        if (KEEP_SCROLL_SEARCH > 0 && searchList != null) {
-                            searchList.setSelectionFromTop(KEEP_SCROLL_SEARCH, 0);
-                        }
-                    } catch (Throwable e) { }
-                    try {
-                        if (KEEP_SCROLL_RANK > 0 && rankList != null) {
-                            rankList.setSelectionFromTop(KEEP_SCROLL_RANK, 0);
-                        }
-                    } catch (Throwable e) { }
-                    KEEP_SCROLL_SEARCH = -1;
-                    KEEP_SCROLL_RANK = -1;
-                }
-            }, 450);
-        }
+        showTab(0);
 
         try {
             attachScrollCollapse(list);
@@ -1591,14 +1495,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String mimeOf(File f) {
-        String n = f.getName().toLowerCase();
-        if (n.endsWith(".webm")) return "video/webm";
-        if (n.endsWith(".mkv")) return "video/x-matroska";
-        if (n.endsWith(".mov")) return "video/quicktime";
-        return "video/mp4";
-    }
-
     private void openFolder(File dir) {
         String root = Environment.getExternalStorageDirectory().getAbsolutePath();
         String full = dir.getAbsolutePath();
@@ -1698,7 +1594,6 @@ public class MainActivity extends Activity {
         volatile long lastMs, lastBytes;
         volatile boolean started, paused, finished, abort, failed;
         volatile String error;
-        final Object pauseLock = new Object();
     }
 
     private Job jobOf(String id) {
@@ -2383,7 +2278,6 @@ public class MainActivity extends Activity {
         final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Paint indPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF rect = new RectF();
         int active = 0;
@@ -2591,48 +2485,6 @@ public class MainActivity extends Activity {
             showTab(idx);
             return true;
         }
-    }
-
-    private void saveSearchState() {
-        try {
-            SearchState st = new SearchState();
-            synchronized (allResults) { st.all = new ArrayList<VideoItem>(allResults); }
-            st.pageIndex = pageIndex;
-            st.knownTotal = knownTotal;
-            st.fetchPage = fetchPage;
-            st.hasMore = hasMore;
-            st.filter = lastFilter;
-            st.label = lastLabel;
-            st.query = lastQuery;
-            st.path = fetchPath;
-            st.mode = searchMode;
-            st.sort = searchSort;
-            st.text = searchInput != null ? searchInput.getText().toString() : "";
-            SAVED_SEARCH = st;
-        } catch (Throwable e) { }
-    }
-
-    private void restoreSearchState() {
-        SearchState st = SAVED_SEARCH;
-        if (st == null) return;
-        synchronized (allResults) {
-            allResults.clear();
-            if (st.all != null) allResults.addAll(st.all);
-        }
-        knownTotal = st.knownTotal;
-        fetchPage = st.fetchPage;
-        hasMore = st.hasMore;
-        lastFilter = st.filter;
-        lastLabel = st.label;
-        lastQuery = st.query;
-        fetchPath = st.path;
-        searchMode = st.mode;
-        searchSort = st.sort;
-        if (searchInput != null) searchInput.setText(st.text);
-        applyModeStyle();
-        applySortStyle();
-        pageIndex = st.pageIndex;
-        showPage(st.pageIndex);
     }
 
     void showTab(int i) {
@@ -2878,27 +2730,6 @@ public class MainActivity extends Activity {
                     }
                 })
                 .show();
-    }
-
-    private void videoOptions(final VideoItem it) {
-        final AlertDialog.Builder b = new AlertDialog.Builder(this);
-        b.setTitle(it.title);
-        b.setItems(new String[] { "下载到本地", "在线看", "填入主页输入框", "点赞 / 取消点赞" },
-                new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int w) {
-                        if (w == 0) { enqueue(it.id, it.title); showTab(0); }
-                        else if (w == 1) { startOnlineId(it.id); }
-                        else if (w == 2) {
-                            input.setText("https://www.iwara.tv/video/" + it.id);
-                            showTab(0);
-                        } else {
-                            account.initFav(new Button(MainActivity.this), it);
-                            boolean now = localIsFav(it.id);
-                            toast(now ? "已收藏（仅本地）" : "已取消收藏");
-                        }
-                    }
-                });
-        b.show();
     }
 
     static class SubPage {
@@ -3833,39 +3664,6 @@ public class MainActivity extends Activity {
         float r = s / 2f;
         c.drawCircle(r, r, r, pt);
         return out;
-    }
-
-    private static String coverUrlOf(JSONObject o) {
-        try {
-            JSONObject f = o.optJSONObject("file");
-            if (f != null) {
-                String fid = f.optString("id", "");
-                if (fid.length() > 0) {
-                    return "https://files.iwara.tv/image/thumbnail/" + fid + "/thumbnail-00.jpg";
-                }
-            }
-            String cu = o.optString("customThumbnail", "");
-            if (cu.length() > 0) return cu;
-        } catch (Throwable e) { }
-        return null;
-    }
-
-    private void loadCover(final ImageView iv, final String url) {
-        final String real = url.startsWith("//") ? "https:" + url
-                : url.startsWith("http") ? url
-                : "https://files.iwara.tv/image/thumbnail/" + url;
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    final Bitmap bm = fetchBitmap(real);
-                    if (bm != null) {
-                        ui.post(new Runnable() {
-                            public void run() { iv.setImageBitmap(bm); }
-                        });
-                    }
-                } catch (Throwable e) { }
-            }
-        }).start();
     }
 
     private void detailDownload(final VideoItem it) {
@@ -4926,16 +4724,6 @@ public class MainActivity extends Activity {
         } catch (Throwable e) { }
     }
 
-    private void clearCache() {
-        try {
-            File cd = getCacheDir();
-            File[] kids = cd.listFiles();
-            if (kids != null) for (int i = 0; i < kids.length; i++) deleteRec(kids[i]);
-            synchronized (thumbs) { thumbs.clear(); }
-            ui.post(new Runnable() { public void run() { adapter.notifyDataSetChanged(); } });
-        } catch (Throwable e) { }
-    }
-
     private static void deleteRec(File f) {
         if (f == null || !f.exists()) return;
         if (f.isDirectory()) {
@@ -5379,11 +5167,6 @@ public class MainActivity extends Activity {
                 + (System.currentTimeMillis() / 3600000);
     }
 
-    private static String rankThumbsUrl(String w) {
-        return "https://github.com/Vanclab/iwara-grab/releases/download/rank-data/"
-                + ("7d".equals(w) ? "rank_thumbs_7d.zip" : "rank_thumbs_24h.zip");
-    }
-
     private File rankThumbDir(String w) {
         File d = new File(getCacheDir(), "rankthumbs_" + w);
         if (!d.exists()) d.mkdirs();
@@ -5391,71 +5174,6 @@ public class MainActivity extends Activity {
     }
 
     /** 一次性把整份封面压缩包拉下来解压，省掉几百次单图请求 */
-    private void syncRankThumbs(final String w) {
-        final File dir = rankThumbDir(w);
-        File stamp = new File(dir, ".synced");
-        if (stamp.exists() && System.currentTimeMillis() - stamp.lastModified() < 20L * 60 * 1000) return;
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    Http r = open(rankThumbsUrl(w), null);
-                    int total = 0;
-                    try {
-                        if (r.code != 200) throw new Exception("HTTP " + r.code);
-                        java.util.zip.ZipInputStream zis =
-                                new java.util.zip.ZipInputStream(new java.io.BufferedInputStream(r.body));
-                        java.util.zip.ZipEntry ze;
-                        byte[] buf = new byte[16384];
-                        while ((ze = zis.getNextEntry()) != null) {
-                            String n = ze.getName();
-                            if (!n.endsWith(".jpg")) continue;
-                            File out = new File(dir, n.substring(n.lastIndexOf('/') + 1));
-                            java.io.FileOutputStream fos = new java.io.FileOutputStream(out);
-                            int k;
-                            while ((k = zis.read(buf)) > 0) fos.write(buf, 0, k);
-                            fos.close();
-                            total++;
-                            zis.closeEntry();
-                        }
-                        zis.close();
-                    } finally {
-                        r.close();
-                    }
-                    new File(dir, ".synced").setLastModified(System.currentTimeMillis());
-                    android.util.Log.i("iwaraRank", "thumbs " + w + " synced " + total);
-                    ui.post(new Runnable() { public void run() { applyLocalRankThumbs(w); } });
-                } catch (Throwable e) {
-                    android.util.Log.w("iwaraRank", "thumbs fail " + w + " " + e);
-                }
-            }
-        }).start();
-    }
-
-    private void applyLocalRankThumbs(String w) {
-        if (!w.equals(rankWindow)) return;
-        final File dir = rankThumbDir(w);
-        final List<VideoItem> snapshot = new ArrayList<VideoItem>(rankResults);
-        new Thread(new Runnable() {
-            public void run() {
-                boolean changed = false;
-                java.util.Iterator<VideoItem> itr = snapshot.iterator();
-                while (itr.hasNext()) {
-                    VideoItem it = itr.next();
-                    if (it.id == null || searchThumbs.containsKey(it.id)) continue;
-                    File f = new File(dir, it.id + ".jpg");
-                    if (!f.exists()) continue;
-                    Bitmap bm = BitmapFactory.decodeFile(f.getAbsolutePath());
-                    if (bm == null) continue;
-                    synchronized (searchThumbs) { searchThumbs.put(it.id, bm); }
-                    changed = true;
-                }
-                if (changed) ui.post(new Runnable() {
-                    public void run() { if (rankAdapter != null) rankAdapter.notifyDataSetChanged(); }
-                });
-            }
-        }).start();
-    }
-
     /** 静态榜单最多等 7 秒，超时就放弃，别让 CDN 卡住整个排行榜 */
     private boolean loadStaticRank() {
         staticRankAbandoned = false;
@@ -5580,7 +5298,6 @@ public class MainActivity extends Activity {
             }
             rankPagesFetched = o.optInt("pages", (rankFetched.size() + 49) / 50);
             rebuildRank(true);
-            syncRankThumbs(w);
             return true;
         } catch (Throwable e) {
             return false;
@@ -5912,7 +5629,6 @@ public class MainActivity extends Activity {
             long tt = parseTime(it.date);
             if (tt <= 0 || tt >= cutoff) filtered.add(it);
         }
-        rankExtended = false;
         final boolean byLikes = "likes".equals(rankMetric);
         java.util.Collections.sort(filtered, new java.util.Comparator<VideoItem>() {
             public int compare(VideoItem a, VideoItem b) {
@@ -5984,7 +5700,6 @@ public class MainActivity extends Activity {
                         public void run() { rebuildRank(true); }
                     });
                     saveRankCache(rankWindow);
-                    syncRankThumbs(rankWindow);
                 } catch (final Throwable e) {
                     ui.post(new Runnable() {
                         public void run() {
@@ -6824,7 +6539,6 @@ public class MainActivity extends Activity {
     }
 
     private Player openPlayer;
-    private Runnable openPlayerReady;
 
     private void playWhenReady(final String local) {
         ui.post(new Runnable() {
@@ -6867,7 +6581,6 @@ public class MainActivity extends Activity {
     }
 
     private boolean rotated = false;
-    private float lastTouchX = 0;
     private FrameLayout activeChrome;
     private TextureView activeTee;
     private Player activePlayer;
@@ -6971,30 +6684,6 @@ public class MainActivity extends Activity {
                     } catch (Throwable e) {
                         android.util.Log.i("iwaraMini", "swapSurface err " + e);
                     }
-                }
-            });
-        }
-
-        void syncSurface(final TextureView t, final int pos) {
-            mp().post(new Runnable() {
-                public void run() {
-                    try {
-                        MediaPlayer m = mp;
-                        if (m == null || t.getSurfaceTexture() == null) return;
-                        boolean wasPlaying = false;
-                        try { wasPlaying = m.isPlaying(); } catch (Throwable e) { }
-                        try { m.pause(); } catch (Throwable e) { }
-                        m.setSurface(new Surface(t.getSurfaceTexture()));
-                        if (pos > 0) {
-                            try {
-                                if (Build.VERSION.SDK_INT >= 26) m.seekTo(pos, MediaPlayer.SEEK_CLOSEST);
-                                else m.seekTo(pos);
-                            } catch (Throwable e) { }
-                        }
-                        if (wasPlaying) {
-                            try { m.start(); } catch (Throwable e) { }
-                        }
-                    } catch (Throwable e) { }
                 }
             });
         }
@@ -7918,19 +7607,6 @@ public class MainActivity extends Activity {
                 old.failed = true;
                 try { old.file.delete(); } catch (Throwable ex) { }
             }
-        }
-    }
-
-    private void clearStreams() {
-        List<Stream> all;
-        synchronized (streams) {
-            all = new ArrayList<Stream>(streams.values());
-            streams.clear();
-        }
-        for (int i = 0; i < all.size(); i++) {
-            Stream st = all.get(i);
-            st.failed = true;
-            try { st.file.delete(); } catch (Throwable e) { }
         }
     }
 
