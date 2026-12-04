@@ -39,6 +39,24 @@
 - **无登录版**：下载 [`no-login` 分支的 Release](https://github.com/Vanclab/iwara-grab/releases/latest)（当前 Latest 就是它）
 - **登录版**：见 [`login-dev` 分支](https://github.com/Vanclab/iwara-grab/tree/login-dev) 下的预发布 Release
 
+**两条线共用同一份界面代码。** 账号能力抽成了 `AccountProvider` 接口：
+
+```
+src/com/eni/iwara/AccountProvider.java        接口
+variants/AccountProviderNoLogin.java          无登录实现
+variants/AccountProviderLogin.java            登录实现
+```
+
+`build.sh` 会把对应实现复制成 `src/com/eni/iwara/AccountProviderImpl.java` 再编译：
+
+```bash
+./build.sh          # 无登录版
+./build.sh login    # 登录版
+```
+
+所以同步两个分支时，通用功能只改 `MainActivity`，账号功能只改变体文件，冲突面很小。
+
+
 > 两个版本的包名相同、签名相同，**可以互相覆盖安装**，但无登录版的本地收藏不会带到登录版里。
 
 ---
@@ -55,18 +73,20 @@
 - **设置页**：自定义下载目录（系统文件选择器）、缓存查看/清理、同时下载数（1–5）、版本更新检查
 - **搜索页**：按标题关键词（`/search` 接口，相关性排序）/ Tag / 作者名 / 作者主页链接检索，结果分页（10 条/页，页数按接口返回的总数）
 - **多选下载**：搜索结果长按进入多选，可全选当前页批量入队
-- **排行页**：今日 / 本周 / 今年 × 按点赞 / 按播放；长按多选批量下载，底部「显示更多」按需续抓
+- **封面加载**：连接复用（一条 TLS 连接连取多张）+ 按可见行按需加载，滚动到哪抓到哪
+- **排行页**：热门 24 小时 / 热门 7 天 × 按点赞 / 按播放；榜单由 GitHub Actions 每 3 小时预计算，App 直接下载静态数据（秒开）；长按多选批量下载，底部「显示更多」按需续抓
 - **播放器**：横屏视频竖屏居中、旋转画面、播放中切换画质（续播不丢进度）
 - **应用内更新**：直接下载 Release 里的 APK 并拉起系统安装器，不用跳浏览器
 - **播放器**：TextureView 渲染，旋转即切换系统横屏；长按 4 倍速、左右滑动调进度、倍速/画质弹窗随画面旋转
 - **在线缓存**：边播边存盘，保留最近 3 部，拖动已缓存区间即时定位
-- **夜间模式**：顶栏一键切换，全站配色跟随
+- **Tags**：播放页显示作品标签（分类/角色/普通按类型淡色区分），点一下跳到搜索页直接搜该标签
+- **夜间模式**：顶栏一键切换，原地换色不重载，播放不中断
 - **多节点容错**：启动时用 DoH（`doh.pub`）拿真实 IP，失败回退内置节点池
 - **端口回退**：443 → 2053 → 8443，应对只封部分端口的网络
 
 ## 安装
 
-在 [Releases](https://github.com/Vanclab/iwara-grab/releases) 里下载最新的 APK 直接安装。
+在 [Releases](https://github.com/Vanclab/iwara-grab/releases) 里下载最新 APK 直接安装（无登录版为 Latest）。
 
 - 自签证书，安装时需要允许「未知来源」
 - 最低 Android 6.0（API 23），targetSdk 29
