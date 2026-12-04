@@ -5859,6 +5859,7 @@ public class MainActivity extends Activity {
                     ui.post(new Runnable() {
                         public void run() {
                             if (rankAdapter != null) rankAdapter.notifyDataSetChanged();
+                            if (searchAdapter != null) searchAdapter.notifyDataSetChanged();
                         }
                     });
                 } else if (thumbFailStreak.incrementAndGet() >= 10) {
@@ -6617,22 +6618,7 @@ public class MainActivity extends Activity {
     }
 
     private void loadSearchThumbs() {
-        new Thread(new Runnable() {
-            public void run() {
-                for (int i = 0; i < results.size(); i++) {
-                    final VideoItem it = results.get(i);
-                    if (it.thumb == null || searchThumbs.containsKey(it.id)) continue;
-                    try {
-                        Bitmap bm = fetchBitmap(it.thumb);
-                        if (bm == null) continue;
-                        synchronized (searchThumbs) { searchThumbs.put(it.id, bm); }
-                        ui.post(new Runnable() {
-                            public void run() { searchAdapter.notifyDataSetChanged(); }
-                        });
-                    } catch (Throwable e) { }
-                }
-            }
-        }).start();
+        requestThumbs(new ArrayList<VideoItem>(results));
     }
 
     Bitmap fetchBitmap(String url) throws Exception {
@@ -6748,7 +6734,7 @@ public class MainActivity extends Activity {
             if (bm != null) img.setImageBitmap(bm);
             else {
                 img.setImageDrawable(null);
-                if (data == rankResults) requestThumb(it);
+                requestThumb(it);
             }
             boolean showCb = selecting && (data == rankResults
                     ? "rank".equals(selScope)
