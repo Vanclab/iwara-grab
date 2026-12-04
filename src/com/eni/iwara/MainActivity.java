@@ -110,6 +110,8 @@ public class MainActivity extends Activity {
     private static volatile String dnsSource = "内置";
     private static volatile long lastResolveAt = 0;
     private static volatile String lastGoodIp = null;
+    /** 系统 DNS 解析缓存：host -> "ip,ip|解出时间" */
+    private static final java.util.HashMap<String, String> SYS_DNS = new java.util.HashMap<String, String>();
     private LinearLayout homeView;
     private View settingsView;
     private View accountView;
@@ -2544,7 +2546,22 @@ public class MainActivity extends Activity {
         h.put("Referer", "https://www.iwara.tv/");
         if (json != null) h.put("Content-Type", "application/json");
         if (account != null) account.authHeaders(h);
-        Http r = open(method, "https://api.iwara.tv" + path, h, json);
+        String url = "https://api.iwara.tv" + path;
+        Http r = null;
+        Exception firstErr = null;
+        try {
+            r = open(method, url, h, json);
+        } catch (Exception e) {
+            // 直连 Cloudflare IP 失败时，退回系统网络栈（部分 Wi-Fi 只放行域名）
+            firstErr = e;
+        }
+        if (r == null) {
+            try {
+                return httpViaSystem(method, url, h, json);
+            } catch (Exception e2) {
+                throw firstErr != null ? firstErr : e2;
+            }
+        }
         try {
             java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
             byte[] buf = new byte[16384];
@@ -2560,6 +2577,50 @@ public class MainActivity extends Activity {
         } finally {
             r.close();
         }
+    }
+
+    /** 用系统网络栈发一次请求（域名解析 + 系统 TLS），仅用于 JSON 接口这种小响应 */
+    private String httpViaSystem(String method, String url, Map<String, String> h, String body)
+            throws Exception {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(12000);
+        c.setInstanceFollowRedirects(true);
+        c.setRequestMethod(method);
+        c.setRequestProperty("User-Agent", UA);
+        if (h != null) {
+            for (Map.Entry<String, String> e : h.entrySet()) c.setRequestProperty(e.getKey(), e.getValue());
+        }
+        if (body != null) {
+            c.setDoOutput(true);
+            byte[] b = body.getBytes("UTF-8");
+            if (c.getRequestProperty("Content-Type") == null) {
+                c.setRequestProperty("Content-Type", "application/json");
+            }
+            java.io.OutputStream os = c.getOutputStream();
+            os.write(b);
+            os.close();
+        }
+        int code = c.getResponseCode();
+        java.io.InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        if (in != null) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bo.write(buf, 0, n);
+                if (bo.size() > 4 * 1024 * 1024) break;
+            }
+            in.close();
+        }
+        c.disconnect();
+        String out = new String(bo.toByteArray(), "UTF-8");
+        if (code >= 400) {
+            String m = "HTTP " + code;
+            try { m = new JSONObject(out).optString("message", m); } catch (Throwable e) { }
+            throw new Exception(m);
+        }
+        return out;
     }
 
     // ---------- 本地收藏 / 关注（无登录版本） ----------
@@ -8173,6 +8234,54 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** 系统 DNS 能解析出公网 IPv4 就用（很多 Wi-Fi 下反而不被污染）；结果缓存 5 分钟 */
+    private String[] sysIps(String host) {
+        synchronized (SYS_DNS) {
+            String c = SYS_DNS.get(host);
+            if (c != null) {
+                int bar = c.indexOf('|');
+                try {
+                    long at = Long.parseLong(c.substring(bar + 1));
+                    if (System.currentTimeMillis() - at < 300000) {
+                        String[] parts = c.substring(0, bar).split(",");
+                        if (parts.length > 0 && parts[0].length() > 0) return parts;
+                        return new String[0];
+                    }
+                } catch (Throwable e) { }
+                SYS_DNS.remove(host);
+            }
+        }
+        try {
+            java.net.InetAddress[] all = java.net.InetAddress.getAllByName(host);
+            List<String> out = new ArrayList<String>();
+            for (int i = 0; i < all.length && out.size() < 4; i++) {
+                if (all[i] instanceof java.net.Inet4Address) {
+                    String a = all[i].getHostAddress();
+                    if (!a.startsWith("127.") && !a.startsWith("0.")) out.add(a);
+                }
+            }
+            String[] res = out.toArray(new String[0]);
+            synchronized (SYS_DNS) {
+                SYS_DNS.put(host, joinIps(res) + "|" + System.currentTimeMillis());
+            }
+            return res;
+        } catch (Throwable e) {
+            synchronized (SYS_DNS) {
+                SYS_DNS.put(host, "|" + System.currentTimeMillis());
+            }
+            return new String[0];
+        }
+    }
+
+    private static String joinIps(String[] a) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < a.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(a[i]);
+        }
+        return sb.toString();
+    }
+
     private synchronized boolean resolveCloudflare() {
         String[] providers = { "https://doh.pub/dns-query" };
         String[] names = { "www.iwara.tv", "api.iwara.tv" };
@@ -8225,16 +8334,17 @@ public class MainActivity extends Activity {
             }
             String[] ips;
             if (iwara) {
-                ips = CF_IPS;
-                if (lastGoodIp != null && ips.length > 1 && !lastGoodIp.equals(ips[0])) {
-                    String[] re = new String[ips.length];
-                    re[0] = lastGoodIp;
-                    int w = 1;
-                    for (int i = 0; i < ips.length && w < re.length; i++) {
-                        if (!ips[i].equals(lastGoodIp)) re[w++] = ips[i];
-                    }
-                    ips = re;
+                // 优先系统 DNS（不少 Wi-Fi 能正常解析，比硬编码节点快很多），再上一次成功的节点，最后内置列表
+                List<String> cand = new ArrayList<String>();
+                String[] sys = sysIps(host);
+                for (int i = 0; i < sys.length; i++) if (!cand.contains(sys[i])) cand.add(sys[i]);
+                String[] base = CF_IPS;
+                if (lastGoodIp != null && !cand.contains(lastGoodIp)) cand.add(lastGoodIp);
+                for (int i = 0; i < base.length; i++) {
+                    if (!cand.contains(base[i])) cand.add(base[i]);
+                    if (cand.size() >= 10) break;
                 }
+                ips = cand.toArray(new String[0]);
             } else {
                 ips = new String[] { java.net.InetAddress.getByName(host).getHostAddress() };
             }
@@ -8245,16 +8355,16 @@ public class MainActivity extends Activity {
             int tried = 0;
             for (int attempt = 0; attempt < 2 && ssl == null; attempt++) {
                 if (attempt == 1 && iwara) resolveCloudflare();
-                String[] use = iwara ? CF_IPS : ips;
-                long deadline = System.currentTimeMillis() + 45000;
+                String[] use = ips;
+                long deadline = System.currentTimeMillis() + (iwara ? 10000 : 20000);
                 for (int pi = 0; pi < PORTS.length && ssl == null; pi++) {
                     for (int k = 0; k < use.length && ssl == null; k++) {
                         if (System.currentTimeMillis() > deadline) break;
                         Socket t = null;
                         try {
                             t = new Socket();
-                            t.connect(new InetSocketAddress(use[k], PORTS[pi]), 3000);
-                            t.setSoTimeout(60000);
+                            t.connect(new InetSocketAddress(use[k], PORTS[pi]), 2500);
+                            t.setSoTimeout(15000);
                             String sniHost = host.startsWith("files.") ? "api.iwara.tv" : host;
                             SSLSocket st = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
                                     .createSocket(t, sniHost, PORTS[pi], true);
@@ -8271,11 +8381,16 @@ public class MainActivity extends Activity {
                 }
             }
             if (ssl == null) {
-                String msg = lastErr == null ? "连不上" : String.valueOf(lastErr.getMessage());
-                if (msg == null || msg.contains("reset") || msg.contains("Reset")) {
+                String msg = lastErr == null ? "" : String.valueOf(lastErr.getMessage());
+                if (msg == null) msg = "";
+                if (msg.contains("reset") || msg.contains("Reset")) {
                     throw new Exception("连接被重置（试了 " + tried + " 个节点和端口）");
                 }
-                throw lastErr != null ? lastErr : new Exception("连不上");
+                if (msg.contains("timed out") || msg.contains("timeout") || msg.contains("ETIMEDOUT")
+                        || msg.contains("SocketTimeout")) {
+                    throw new Exception("连接超时（试了 " + tried + " 个节点，网络可能拦截了 Cloudflare）");
+                }
+                throw lastErr != null ? lastErr : new Exception("连不上 Iwara");
             }
 
             StringBuilder rq = new StringBuilder();

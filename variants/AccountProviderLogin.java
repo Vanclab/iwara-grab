@@ -124,16 +124,32 @@ class AccountProviderImpl implements AccountProvider {
         box.addView(login, llp);
         login.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) {
-                doLogin(email.getText().toString().trim(), pw.getText().toString());
+                if (login.getTag() != null) return;
+                login.setTag("busy");
+                login.setEnabled(false);
+                login.setText("登录中…");
+                final Button lb = login;
+                doLogin(email.getText().toString().trim(), pw.getText().toString(),
+                        new Runnable() {
+                            public void run() {
+                                lb.setTag(null);
+                                lb.setEnabled(true);
+                                lb.setText("登录");
+                            }
+                        });
             }
         });
     }
 
-    private void doLogin(final String email, final String pw) {
-        if (email.length() == 0 || pw.length() == 0) { a.toast("邮箱和密码都要填"); return; }
-        a.toast("登录中…");
+    private void doLogin(final String email, final String pw, final Runnable onFail) {
+        if (email.length() == 0 || pw.length() == 0) {
+            a.toast("邮箱和密码都要填");
+            if (onFail != null) onFail.run();
+            return;
+        }
         new Thread(new Runnable() {
             public void run() {
+                long t0 = System.currentTimeMillis();
                 try {
                     String r = a.apiJson("POST", "/user/login",
                             "{\"email\":" + JSONObject.quote(email) + ",\"password\":" + JSONObject.quote(pw) + "}");
@@ -161,13 +177,23 @@ class AccountProviderImpl implements AccountProvider {
                         public void run() {
                             a.refreshAccount();
                             a.toast("登录成功：" + meName);
+                            if (onFail != null) onFail.run();
                         }
                     });
                 } catch (final Throwable e) {
                     final String m = String.valueOf(e.getMessage());
+                    final long sec = (System.currentTimeMillis() - t0) / 1000;
                     a.ui.post(new Runnable() {
                         public void run() {
-                            a.toast("登录失败：" + (m.length() > 40 ? m.substring(0, 40) : m));
+                            String s2 = m.length() > 40 ? m.substring(0, 40) : m;
+                            if (s2.contains("连不上") || s2.contains("重置") || s2.contains("Socket")
+                                    || s2.contains("timeout") || s2.contains("超时")) {
+                                s2 = "网络连不上 Iwara（" + sec + "s），换个网络或开代理再试";
+                            } else {
+                                s2 = s2 + "（" + sec + "s）";
+                            }
+                            a.toast("登录失败：" + s2);
+                            if (onFail != null) onFail.run();
                         }
                     });
                 }

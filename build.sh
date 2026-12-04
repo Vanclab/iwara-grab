@@ -5,7 +5,7 @@ AJ="$SDK/platforms/android-29/android.jar"
 BT="$SDK/build-tools/debian"
 # 用法：./build.sh         → 无登录版
 #       ./build.sh login   → 登录版（换成 variants/AccountProviderLogin.java）
-VARIANT="${1:-login}"
+VARIANT="${1:-nologin}"
 if [ "$VARIANT" = "login" ]; then
   cp variants/AccountProviderLogin.java src/com/eni/iwara/AccountProviderImpl.java
   echo "构建：登录版"
@@ -21,7 +21,7 @@ echo "[2/6] aapt2 link"
 "$BT/aapt2" link -o "$OUT/base.apk" -I "$AJ" \
   --manifest AndroidManifest.xml \
   --min-sdk-version 23 --target-sdk-version 29 \
-  --version-code 216 --version-name 6.22.0-login \
+  --version-code 218 --version-name 6.23.0-login \
   "$OUT/compiled/res.zip"
 echo "[3/6] javac"
 javac --release 8 -nowarn -cp "$AJ" -d "$OUT/classes" $(find src -name '*.java') 2>&1 | grep -v "^Note:" || true
