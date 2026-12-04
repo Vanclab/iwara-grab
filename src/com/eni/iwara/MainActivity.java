@@ -5364,9 +5364,87 @@ public class MainActivity extends Activity {
     private static String staticRankUrl(int which, String w) {
         String f = staticRankFile(w);
         if (which == 0) {
-            return "https://cdn.jsdelivr.net/gh/Vanclab/iwara-grab@no-login/data/" + f;
+            return "https://github.com/Vanclab/iwara-grab/releases/download/rank-data/" + f;
         }
-        return "https://raw.githubusercontent.com/Vanclab/iwara-grab/no-login/data/" + f;
+        return "https://github.com/Vanclab/iwara-grab/releases/download/rank-data/" + f + "?t="
+                + (System.currentTimeMillis() / 3600000);
+    }
+
+    private static String rankThumbsUrl(String w) {
+        return "https://github.com/Vanclab/iwara-grab/releases/download/rank-data/"
+                + ("7d".equals(w) ? "rank_thumbs_7d.zip" : "rank_thumbs_24h.zip");
+    }
+
+    private File rankThumbDir(String w) {
+        File d = new File(getCacheDir(), "rankthumbs_" + w);
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    /** 一次性把整份封面压缩包拉下来解压，省掉几百次单图请求 */
+    private void syncRankThumbs(final String w) {
+        final File dir = rankThumbDir(w);
+        File stamp = new File(dir, ".synced");
+        if (stamp.exists() && System.currentTimeMillis() - stamp.lastModified() < 20L * 60 * 1000) return;
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    Http r = open(rankThumbsUrl(w), null);
+                    int total = 0;
+                    try {
+                        if (r.code != 200) throw new Exception("HTTP " + r.code);
+                        java.util.zip.ZipInputStream zis =
+                                new java.util.zip.ZipInputStream(new java.io.BufferedInputStream(r.body));
+                        java.util.zip.ZipEntry ze;
+                        byte[] buf = new byte[16384];
+                        while ((ze = zis.getNextEntry()) != null) {
+                            String n = ze.getName();
+                            if (!n.endsWith(".jpg")) continue;
+                            File out = new File(dir, n.substring(n.lastIndexOf('/') + 1));
+                            java.io.FileOutputStream fos = new java.io.FileOutputStream(out);
+                            int k;
+                            while ((k = zis.read(buf)) > 0) fos.write(buf, 0, k);
+                            fos.close();
+                            total++;
+                            zis.closeEntry();
+                        }
+                        zis.close();
+                    } finally {
+                        r.close();
+                    }
+                    new File(dir, ".synced").setLastModified(System.currentTimeMillis());
+                    android.util.Log.i("iwaraRank", "thumbs " + w + " synced " + total);
+                    ui.post(new Runnable() { public void run() { applyLocalRankThumbs(w); } });
+                } catch (Throwable e) {
+                    android.util.Log.w("iwaraRank", "thumbs fail " + w + " " + e);
+                }
+            }
+        }).start();
+    }
+
+    private void applyLocalRankThumbs(String w) {
+        if (!w.equals(rankWindow)) return;
+        final File dir = rankThumbDir(w);
+        final List<VideoItem> snapshot = new ArrayList<VideoItem>(rankResults);
+        new Thread(new Runnable() {
+            public void run() {
+                boolean changed = false;
+                java.util.Iterator<VideoItem> itr = snapshot.iterator();
+                while (itr.hasNext()) {
+                    VideoItem it = itr.next();
+                    if (it.id == null || searchThumbs.containsKey(it.id)) continue;
+                    File f = new File(dir, it.id + ".jpg");
+                    if (!f.exists()) continue;
+                    Bitmap bm = BitmapFactory.decodeFile(f.getAbsolutePath());
+                    if (bm == null) continue;
+                    synchronized (searchThumbs) { searchThumbs.put(it.id, bm); }
+                    changed = true;
+                }
+                if (changed) ui.post(new Runnable() {
+                    public void run() { if (rankAdapter != null) rankAdapter.notifyDataSetChanged(); }
+                });
+            }
+        }).start();
     }
 
     /** 静态榜单最多等 7 秒，超时就放弃，别让 CDN 卡住整个排行榜 */
@@ -5493,6 +5571,7 @@ public class MainActivity extends Activity {
             }
             rankPagesFetched = o.optInt("pages", (rankFetched.size() + 49) / 50);
             rebuildRank(true);
+            syncRankThumbs(w);
             return true;
         } catch (Throwable e) {
             return false;
@@ -5542,22 +5621,34 @@ public class MainActivity extends Activity {
     }
 
     private void loadThumbsFor(final List<VideoItem> list) {
-        new Thread(new Runnable() {
-            public void run() {
-                for (int i = 0; i < list.size(); i++) {
-                    final VideoItem it = list.get(i);
-                    if (it.thumb == null || searchThumbs.containsKey(it.id)) continue;
-                    try {
-                        Bitmap bm = fetchBitmap(it.thumb);
-                        if (bm == null) continue;
-                        synchronized (searchThumbs) { searchThumbs.put(it.id, bm); }
-                        ui.post(new Runnable() {
-                            public void run() { rankAdapter.notifyDataSetChanged(); }
-                        });
-                    } catch (Throwable e) { }
+        final File localDir = rankThumbDir(rankWindow);
+        final java.util.concurrent.atomic.AtomicInteger idx =
+                new java.util.concurrent.atomic.AtomicInteger(0);
+        for (int w = 0; w < 4; w++) {
+            new Thread(new Runnable() {
+                public void run() {
+                    while (true) {
+                        int i = idx.getAndIncrement();
+                        if (i >= list.size()) return;
+                        final VideoItem it = list.get(i);
+                        if (it.thumb == null || searchThumbs.containsKey(it.id)) continue;
+                        try {
+                            Bitmap bm = null;
+                            if (it.id != null) {
+                                File f = new File(localDir, it.id + ".jpg");
+                                if (f.exists()) bm = BitmapFactory.decodeFile(f.getAbsolutePath());
+                            }
+                            if (bm == null) bm = fetchBitmap(it.thumb);
+                            if (bm == null) continue;
+                            synchronized (searchThumbs) { searchThumbs.put(it.id, bm); }
+                            ui.post(new Runnable() {
+                                public void run() { rankAdapter.notifyDataSetChanged(); }
+                            });
+                        } catch (Throwable e) { }
+                    }
                 }
-            }
-        }).start();
+            }).start();
+        }
     }
 
     private void fetchRankPages(int pages) throws Exception {
@@ -5666,6 +5757,7 @@ public class MainActivity extends Activity {
                         public void run() { rebuildRank(true); }
                     });
                     saveRankCache(rankWindow);
+                    syncRankThumbs(rankWindow);
                 } catch (final Throwable e) {
                     ui.post(new Runnable() {
                         public void run() {
