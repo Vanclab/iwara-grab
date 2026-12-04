@@ -1,0 +1,32 @@
+name: rank-data
+
+on:
+  schedule:
+    - cron: "0 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rank-data
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: no-login
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Generate rank json
+        run: python3 tools/build_rank.py
+      - name: Publish json
+        run: |
+          gh release upload rank-data data/rank_24h.json data/rank_7d.json \
+            --repo "$GITHUB_REPOSITORY" --clobber

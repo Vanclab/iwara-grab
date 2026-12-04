@@ -21,7 +21,7 @@ echo "[2/6] aapt2 link"
 "$BT/aapt2" link -o "$OUT/base.apk" -I "$AJ" \
   --manifest AndroidManifest.xml \
   --min-sdk-version 23 --target-sdk-version 29 \
-  --version-code 212 --version-name 6.20.1-login \
+  --version-code 216 --version-name 6.22.0-login \
   "$OUT/compiled/res.zip"
 echo "[3/6] javac"
 javac --release 8 -nowarn -cp "$AJ" -d "$OUT/classes" $(find src -name '*.java') 2>&1 | grep -v "^Note:" || true
