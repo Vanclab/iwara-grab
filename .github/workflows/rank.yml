@@ -26,11 +26,11 @@ jobs:
         run: python3 tools/build_rank.py
       - name: Commit if changed
         run: |
-          if [ -z "$(git status --porcelain data/rank.json)" ]; then
+          if [ -z "$(git status --porcelain data/rank_24h.json data/rank_7d.json)" ]; then
             echo "no change"; exit 0
           fi
           git config user.name "rank-bot"
           git config user.email "rank-bot@users.noreply.github.com"
-          git add data/rank.json
+          git add data/rank_24h.json data/rank_7d.json
           git commit -m "data: refresh rank.json [skip ci]"
           git push origin no-login

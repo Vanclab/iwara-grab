@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""生成 iwara 热门榜单静态数据，供 App 直接下载（省去逐页请求）。"""
+"""生成 iwara 热门榜静态数据：24 小时榜 300 条、7 天榜 1000 条。
+
+两个文件来自同一次抓取（20 页），只是截取不同深度，Actions 每 3 小时跑一次。
+"""
 import json, sys, time, urllib.request
 
 UA = ("Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 HEAD = {"User-Agent": UA, "Origin": "https://www.iwara.tv",
         "Referer": "https://www.iwara.tv/", "Accept": "application/json"}
-PAGES = 6          # 每页 50 条，共 300 条
+PAGES = 20
 LIMIT = 50
-OUT = "data/rank.json"
+DEEP = 1000
+SHALLOW = 300
+OUT_24H = "data/rank_24h.json"
+OUT_7D = "data/rank_7d.json"
 
 
 def fetch(url):
@@ -51,13 +57,17 @@ def main():
             })
         if len(res) < LIMIT:
             break
-    if len(items) < 20:
+
+    if len(items) < SHALLOW:
         print("too few items: %d" % len(items), file=sys.stderr)
         return 1
-    payload = {"at": int(time.time() * 1000), "count": len(items), "items": items}
-    with open(OUT, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
-    print("wrote %s with %d items" % (OUT, len(items)))
+
+    now = int(time.time() * 1000)
+    for path, n in ((OUT_7D, DEEP), (OUT_24H, SHALLOW)):
+        payload = {"at": now, "count": min(n, len(items)), "items": items[:n]}
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
+        print("wrote %s with %d items" % (path, payload["count"]))
     return 0
 
 

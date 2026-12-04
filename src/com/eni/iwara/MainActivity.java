@@ -203,12 +203,12 @@ public class MainActivity extends Activity {
     private volatile int knownTotal = -1;
     private volatile boolean rankExtended = false;
     private View rankingView;
-    private Button winToday, winWeek, winYear, metLikes, metViews;
+    private Button winToday, winWeek, metLikes, metViews;
     private ListView rankList;
     private TextView rankStatus, rankEmpty;
     private SearchAdapter rankAdapter;
     private final List<VideoItem> rankResults = new ArrayList<VideoItem>();
-    private String rankWindow = "today";
+    private String rankWindow = "24h";
     private String rankMetric = "likes";
     private LinearLayout rankSelectBar;
     private TextView rankSelectCount;
@@ -4896,6 +4896,8 @@ public class MainActivity extends Activity {
                 synchronized (avatarThumbs) { avatarThumbs.clear(); }
             }
             if (c[2]) {
+                deleteRec(rankCacheFile("24h"));
+                deleteRec(rankCacheFile("7d"));
                 deleteRec(rankCacheFile("today"));
                 deleteRec(rankCacheFile("week"));
                 deleteRec(rankCacheFile("year"));
@@ -5201,17 +5203,15 @@ public class MainActivity extends Activity {
 
     private void applyRankChips() {
         if (winToday == null) return;
-        styleChip(winToday, "today".equals(rankWindow));
-        styleChip(winWeek, "week".equals(rankWindow));
-        styleChip(winYear, "year".equals(rankWindow));
+        styleChip(winToday, "24h".equals(rankWindow));
+        styleChip(winWeek, "7d".equals(rankWindow));
         styleChip(metLikes, "likes".equals(rankMetric));
         styleChip(metViews, "views".equals(rankMetric));
     }
 
     private static String windowLabel(String w) {
-        if ("week".equals(w)) return "本周";
-        if ("year".equals(w)) return "今年";
-        return "今日";
+        if ("7d".equals(w)) return "热门 7 天";
+        return "热门 24 小时";
     }
 
     private View buildRanking() {
@@ -5228,7 +5228,7 @@ public class MainActivity extends Activity {
         v.addView(t);
 
         TextView sub = new TextView(this);
-        sub.setText("取站内热门：今日/本周取 200 条，今年取 1000 条，过滤后排序");
+        sub.setText("站内热门榜，服务端每 3 小时预计算：24 小时取 300 条、7 天取 1000 条，再按窗口过滤排序");
         sub.setTextSize(11);
         sub.setTextColor(cMuted2());
         sub.setPadding(0, dp(3), 0, dp(8));
@@ -5238,17 +5238,12 @@ public class MainActivity extends Activity {
         row1.setOrientation(LinearLayout.HORIZONTAL);
         winToday = new Button(this);
         winWeek = new Button(this);
-        winYear = new Button(this);
-        styleFlat(winToday, "今日", 13);
-        styleFlat(winWeek, "本周", 13);
-        styleFlat(winYear, "今年", 13);
+        styleFlat(winToday, "热门 24 小时", 13);
+        styleFlat(winWeek, "热门 7 天", 13);
         LinearLayout.LayoutParams c1 = new LinearLayout.LayoutParams(0, dp(34), 1f);
         c1.rightMargin = dp(6);
-        LinearLayout.LayoutParams c2 = new LinearLayout.LayoutParams(0, dp(34), 1f);
-        c2.rightMargin = dp(6);
         row1.addView(winToday, c1);
-        row1.addView(winWeek, c2);
-        row1.addView(winYear, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        row1.addView(winWeek, new LinearLayout.LayoutParams(0, dp(34), 1f));
 
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
@@ -5314,13 +5309,10 @@ public class MainActivity extends Activity {
         rankSelectBar = buildSelectBar(rankResults, "rank");
 
         winToday.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { switchWindow("today"); }
+            public void onClick(View x) { switchWindow("24h"); }
         });
         winWeek.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { switchWindow("week"); }
-        });
-        winYear.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { switchWindow("year"); }
+            public void onClick(View x) { switchWindow("7d"); }
         });
         metLikes.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) { switchMetric("likes"); }
@@ -5365,10 +5357,17 @@ public class MainActivity extends Activity {
     /** 服务器预计算的榜单（GitHub Actions 定时生成，CDN 分发） */
     private volatile boolean staticRankAbandoned = false;
 
-    private static final String[] STATIC_RANK_URLS = {
-            "https://cdn.jsdelivr.net/gh/Vanclab/iwara-grab@no-login/data/rank.json",
-            "https://raw.githubusercontent.com/Vanclab/iwara-grab/no-login/data/rank.json"
-    };
+    private static String staticRankFile(String w) {
+        return "7d".equals(w) ? "rank_7d.json" : "rank_24h.json";
+    }
+
+    private static String staticRankUrl(int which, String w) {
+        String f = staticRankFile(w);
+        if (which == 0) {
+            return "https://cdn.jsdelivr.net/gh/Vanclab/iwara-grab@no-login/data/" + f;
+        }
+        return "https://raw.githubusercontent.com/Vanclab/iwara-grab/no-login/data/" + f;
+    }
 
     /** 静态榜单最多等 7 秒，超时就放弃，别让 CDN 卡住整个排行榜 */
     private boolean loadStaticRank() {
@@ -5390,9 +5389,10 @@ public class MainActivity extends Activity {
     }
 
     private boolean loadStaticRankBlocking() {
-        for (int u = 0; u < STATIC_RANK_URLS.length && !staticRankAbandoned; u++) {
+        for (int u = 0; u < 2 && !staticRankAbandoned; u++) {
+            final String url = staticRankUrl(u, rankWindow);
             try {
-                JSONObject o = new JSONObject(httpText(STATIC_RANK_URLS[u], null));
+                JSONObject o = new JSONObject(httpText(url, null));
                 JSONArray a = o.optJSONArray("items");
                 if (a == null || a.length() < 20) continue;
                 List<VideoItem> got = new ArrayList<VideoItem>();
@@ -5415,10 +5415,10 @@ public class MainActivity extends Activity {
                     rankFetched.addAll(got);
                 }
                 rankPagesFetched = Math.max(1, got.size() / 50);
-                android.util.Log.i("iwaraRank", "static ok " + got.size() + " from " + STATIC_RANK_URLS[u]);
+                android.util.Log.i("iwaraRank", "static ok " + got.size() + " from " + url);
                 return true;
             } catch (Throwable e) {
-                android.util.Log.w("iwaraRank", "static fail " + STATIC_RANK_URLS[u] + " " + e);
+                android.util.Log.w("iwaraRank", "static fail " + url + " " + e);
             }
         }
         return false;
@@ -5525,20 +5525,9 @@ public class MainActivity extends Activity {
     }
 
     private static long cutoffMillis(String w) {
-        Calendar c = Calendar.getInstance();
-        c.set(Calendar.HOUR_OF_DAY, 0);
-        c.set(Calendar.MINUTE, 0);
-        c.set(Calendar.SECOND, 0);
-        c.set(Calendar.MILLISECOND, 0);
-        long today = c.getTimeInMillis();
-        if ("today".equals(w)) return today;
-        if ("week".equals(w)) {
-            int dow = c.get(Calendar.DAY_OF_WEEK);
-            int diff = (dow + 6) % 7;
-            return today - diff * 86400000L;
-        }
-        c.set(Calendar.DAY_OF_YEAR, 1);
-        return c.getTimeInMillis();
+        long now = System.currentTimeMillis();
+        if ("7d".equals(w)) return now - 7L * 24 * 3600 * 1000;
+        return now - 24L * 3600 * 1000;
     }
 
     private static long parseTime(String iso) {
@@ -5606,18 +5595,6 @@ public class MainActivity extends Activity {
             if (tt <= 0 || tt >= cutoff) filtered.add(it);
         }
         rankExtended = false;
-        // 今日榜刚过零点时几乎必然为空，不足 10 条就放到最近 24 小时
-        if ("today".equals(rankWindow) && filtered.size() < 10) {
-            long backup = System.currentTimeMillis() - 24L * 3600 * 1000;
-            List<VideoItem> wide = new ArrayList<VideoItem>();
-            for (int i = 0; i < rankFetched.size(); i++) {
-                VideoItem it = rankFetched.get(i);
-                long tt = parseTime(it.date);
-                if (tt <= 0 || tt >= backup) wide.add(it);
-            }
-            filtered = wide;
-            rankExtended = true;
-        }
         final boolean byLikes = "likes".equals(rankMetric);
         java.util.Collections.sort(filtered, new java.util.Comparator<VideoItem>() {
             public int compare(VideoItem a, VideoItem b) {
@@ -5647,7 +5624,7 @@ public class MainActivity extends Activity {
     private void updateRankStatus() {
         if (rankStatus == null) return;
         boolean byLikes = "likes".equals(rankMetric);
-        String winLabel = rankExtended ? "今日（不足 10 条，已扩到最近 24 小时）" : windowLabel(rankWindow);
+        String winLabel = windowLabel(rankWindow);
         rankStatus.setText(winLabel + " · "
                 + (byLikes ? "按点赞" : "按播放") + " · 显示 " + rankResults.size()
                 + " / " + rankAll.size() + "（已抓 " + rankFetched.size() + " 条）");
@@ -5655,12 +5632,10 @@ public class MainActivity extends Activity {
         if (rankEmpty != null) {
             if (empty && !rankRunning) {
                 String hint;
-                if ("today".equals(rankWindow)) {
-                    hint = "最近 24 小时也没有较新的内容\n点「刷新榜单」重新抓取，或看看「本周」";
-                } else if ("week".equals(rankWindow)) {
-                    hint = "本周还没有符合的内容\n可以切到「今年」或点「刷新榜单」重新抓取";
+                if ("7d".equals(rankWindow)) {
+                    hint = "最近 7 天没有符合的内容\n点「刷新榜单」重新抓取，或看看「热门 24 小时」";
                 } else {
-                    hint = "没有抓到符合条件的内容\n点「刷新榜单」重新抓取";
+                    hint = "最近 24 小时没有符合的内容\n点「刷新榜单」重新抓取，或看看「热门 7 天」";
                 }
                 rankEmpty.setText(hint);
                 rankEmpty.setVisibility(View.VISIBLE);
@@ -5677,7 +5652,7 @@ public class MainActivity extends Activity {
     private void runRanking() {
         if (rankRunning) return;
         rankRunning = true;
-        final int initial = "year".equals(rankWindow) ? 20 : 4;
+        final int initial = "7d".equals(rankWindow) ? 20 : 4;
         rankStatus.setText("抓取中（" + (initial * 50) + " 条以内）…");
         new Thread(new Runnable() {
             public void run() {
