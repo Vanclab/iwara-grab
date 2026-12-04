@@ -5363,13 +5363,34 @@ public class MainActivity extends Activity {
     }
 
     /** 服务器预计算的榜单（GitHub Actions 定时生成，CDN 分发） */
+    private volatile boolean staticRankAbandoned = false;
+
     private static final String[] STATIC_RANK_URLS = {
             "https://cdn.jsdelivr.net/gh/Vanclab/iwara-grab@no-login/data/rank.json",
             "https://raw.githubusercontent.com/Vanclab/iwara-grab/no-login/data/rank.json"
     };
 
+    /** 静态榜单最多等 7 秒，超时就放弃，别让 CDN 卡住整个排行榜 */
     private boolean loadStaticRank() {
-        for (int u = 0; u < STATIC_RANK_URLS.length; u++) {
+        staticRankAbandoned = false;
+        final java.util.concurrent.atomic.AtomicBoolean ok =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        Thread t = new Thread(new Runnable() {
+            public void run() { ok.set(loadStaticRankBlocking()); }
+        });
+        t.setDaemon(true);
+        t.start();
+        try { t.join(7000); } catch (InterruptedException e) { }
+        if (t.isAlive()) {
+            staticRankAbandoned = true;
+            android.util.Log.w("iwaraRank", "static timeout");
+            return false;
+        }
+        return ok.get();
+    }
+
+    private boolean loadStaticRankBlocking() {
+        for (int u = 0; u < STATIC_RANK_URLS.length && !staticRankAbandoned; u++) {
             try {
                 JSONObject o = new JSONObject(httpText(STATIC_RANK_URLS[u], null));
                 JSONArray a = o.optJSONArray("items");
@@ -5388,6 +5409,7 @@ public class MainActivity extends Activity {
                     it.thumb = th.length() == 0 ? null : th;
                     got.add(it);
                 }
+                if (staticRankAbandoned) return false;
                 synchronized (rankFetched) {
                     rankFetched.clear();
                     rankFetched.addAll(got);
