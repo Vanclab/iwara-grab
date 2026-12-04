@@ -28,12 +28,19 @@ jobs:
         run: pip install --quiet pillow
       - name: Generate rank json
         run: python3 tools/build_rank.py
-      - name: Generate thumbnails bundle
-        run: python3 tools/build_thumbs.py
-      - name: Publish as release assets
+      - name: Publish json
         run: |
-          ls -l data/
-          gh release upload rank-data \
-            data/rank_24h.json data/rank_7d.json \
-            data/rank_thumbs_24h.zip data/rank_thumbs_7d.zip \
+          gh release upload rank-data data/rank_24h.json data/rank_7d.json \
+            --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Thumbnails 24h
+        run: |
+          python3 tools/build_thumbs.py 24h
+          gh release upload rank-data data/rank_thumbs_24h.zip \
+            --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Thumbnails 7d (best effort)
+        continue-on-error: true
+        timeout-minutes: 12
+        run: |
+          python3 tools/build_thumbs.py 7d
+          gh release upload rank-data data/rank_thumbs_7d.zip \
             --repo "$GITHUB_REPOSITORY" --clobber

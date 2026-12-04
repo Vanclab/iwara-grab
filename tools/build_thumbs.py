@@ -59,8 +59,13 @@ def build(src, dst):
 
 def main():
     os.makedirs("data", exist_ok=True)
+    only = sys.argv[1] if len(sys.argv) > 1 else None
     rc = 0
     for src, dst in JOBS:
+        if only == "24h" and "24h" not in dst:
+            continue
+        if only == "7d" and "7d" not in dst:
+            continue
         rc |= build(src, dst)
     return rc
 
