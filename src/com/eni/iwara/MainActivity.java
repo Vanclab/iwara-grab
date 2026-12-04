@@ -6709,6 +6709,8 @@ public class MainActivity extends Activity {
     private TextureView activeTee;
     private Player activePlayer;
     private int prevOrientation = -100;
+    /** 0=竖屏 1=横屏 2=跟随系统 */
+    private int rotMode = -1;
     private int pendingSeek = 0;
 
     private void layoutVideo(FrameLayout chrome, View tee, int vw, int vh, boolean rot) {
@@ -7027,6 +7029,20 @@ public class MainActivity extends Activity {
             h.removeCallbacks(hide);
             tv.setVisibility(View.GONE);
         }
+    }
+
+    private void buzz(int ms) {
+        try {
+            android.os.Vibrator v = (android.os.Vibrator)
+                    getSystemService(VIBRATOR_SERVICE);
+            if (v == null || !v.hasVibrator()) return;
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                v.vibrate(android.os.VibrationEffect.createOneShot(
+                        ms, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+            } else {
+                v.vibrate(ms);
+            }
+        } catch (Throwable e) { }
     }
 
     private static String fmtTime(int ms) {
@@ -7373,6 +7389,7 @@ public class MainActivity extends Activity {
                         longFired[0] = true;
                         p.setSpeed(3f);
                         speedHint.sticky("3× 倍速播放中");
+                        buzz(18);
                     } catch (Throwable e) { }
                 }
             };
@@ -7416,7 +7433,7 @@ public class MainActivity extends Activity {
                         int w0 = Math.max(1, chrome.getWidth());
                         if (downX[0] < w0 / 3f) baseAdj[0] = currentBrightness();
                         else if (downX[0] > w0 * 2 / 3f) baseAdj[0] = currentVolume();
-                        lpHandler.postDelayed(longPress, 350);
+                        lpHandler.postDelayed(longPress, 500);
                         return true;
                     } else if (action == MotionEvent.ACTION_MOVE) {
                         float dx = e.getX() - downX[0];
@@ -7544,14 +7561,24 @@ public class MainActivity extends Activity {
             rotBtn.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View x) {
                     try {
-                        boolean land = getResources().getConfiguration().orientation
-                                == Configuration.ORIENTATION_LANDSCAPE;
                         if (prevOrientation == -100) {
                             prevOrientation = getRequestedOrientation();
                         }
-                        setRequestedOrientation(land
-                                ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                        if (rotMode < 0) {
+                            int cur = getResources().getConfiguration().orientation;
+                            rotMode = cur == Configuration.ORIENTATION_LANDSCAPE ? 1 : 0;
+                        }
+                        rotMode = (rotMode + 1) % 3;
+                        if (rotMode == 0) {
+                            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                            flash.show("竖屏", 800);
+                        } else if (rotMode == 1) {
+                            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                            flash.show("横屏", 800);
+                        } else {
+                            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER);
+                            flash.show("跟随系统方向", 900);
+                        }
                     } catch (Throwable e) { }
                 }
             });
@@ -7666,6 +7693,7 @@ public class MainActivity extends Activity {
                         try { setRequestedOrientation(prevOrientation); } catch (Throwable e) { }
                         prevOrientation = -100;
                     }
+                    rotMode = -1;
                 }
             });
             d.show();
