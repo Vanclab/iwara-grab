@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.eni.iwara"
+    android:versionCode="200"
+    android:versionName="6.15.0-login">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
+    <application
+        android:label="Iwara 扒片"
+        android:icon="@drawable/icon"
+        android:allowBackup="true"
+        android:usesCleartextTraffic="true"
+        android:theme="@android:style/Theme.Material.Light">
+        <activity
+            android:name=".MainActivity"
+            android:label="Iwara 扒片"
+            android:exported="true"
+            android:theme="@style/SplashTheme"
+            android:launchMode="singleTop"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="www.iwara.tv" android:pathPrefix="/video/" />
+                <data android:scheme="https" android:host="iwara.tv" android:pathPrefix="/video/" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".DlService"
+            android:exported="false" />
+        <receiver
+            android:name=".DlReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.eni.iwara.PAUSE_ALL" />
+                <action android:name="com.eni.iwara.RESUME_ALL" />
+                <action android:name="com.eni.iwara.CANCEL_ALL" />
+            </intent-filter>
+        </receiver>
+        <provider
+            android:name=".FileProviderEx"
+            android:authorities="com.eni.iwara.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>
