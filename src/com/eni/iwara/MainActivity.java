@@ -5779,67 +5779,101 @@ public class MainActivity extends Activity {
         loadThumbsFor(window);
     }
 
+    private static final java.util.concurrent.LinkedBlockingQueue<VideoItem> thumbQ =
+            new java.util.concurrent.LinkedBlockingQueue<VideoItem>();
+    private static final java.util.Set<String> thumbPending =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+    private static volatile boolean thumbWorkersUp = false;
+
     private void loadThumbsFor(final List<VideoItem> list) {
-        final File localDir = rankThumbDir(rankWindow);
-        final java.util.concurrent.atomic.AtomicInteger idx =
-                new java.util.concurrent.atomic.AtomicInteger(0);
-        for (int w = 0; w < 4; w++) {
-            new Thread(new Runnable() {
-                public void run() {
-                    ThumbConn conn = new ThumbConn();
-                    while (true) {
-                        int i = idx.getAndIncrement();
-                        if (i >= list.size()) break;
-                        final VideoItem it = list.get(i);
-                        if (it.thumb == null || searchThumbs.containsKey(it.id)) continue;
-                        Bitmap bm = null;
+        requestThumbs(list);
+    }
+
+    /** 队列式按需加载：可见行一绑定就入队，滚动到哪抓到哪 */
+    private void requestThumb(VideoItem it) {
+        if (it == null || it.id == null || it.thumb == null) return;
+        if (searchThumbs.containsKey(it.id)) return;
+        if (!thumbPending.add(it.id)) return;
+        thumbQ.offer(it);
+        ensureThumbWorkers();
+    }
+
+    private void requestThumbs(List<VideoItem> list) {
+        if (list == null) return;
+        for (int i = 0; i < list.size(); i++) requestThumb(list.get(i));
+    }
+
+    private void ensureThumbWorkers() {
+        if (thumbWorkersUp) return;
+        synchronized (MainActivity.class) {
+            if (thumbWorkersUp) return;
+            thumbWorkersUp = true;
+            for (int w = 0; w < 4; w++) {
+                Thread t = new Thread(new Runnable() {
+                    public void run() { thumbWorker(); }
+                });
+                t.setDaemon(true);
+                t.start();
+            }
+        }
+    }
+
+    private void thumbWorker() {
+        ThumbConn conn = new ThumbConn();
+        while (true) {
+            VideoItem it;
+            try {
+                it = thumbQ.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                break;
+            }
+            if (it == null) break;   // 空闲一会就退出，下次有任务再启动
+            final String vitId = it.id;
+            try {
+                final File localDir = rankThumbDir(rankWindow);
+                Bitmap bm = null;
+                File f = new File(localDir, vitId + ".jpg");
+                if (f.exists()) bm = BitmapFactory.decodeFile(f.getAbsolutePath());
+                if (bm == null && System.currentTimeMillis() - thumbHostDownAt >= 60000) {
+                    java.net.URL u = new java.net.URL(it.thumb);
+                    String host = u.getHost();
+                    String path = u.getFile();
+                    for (int attempt = 0; attempt < 2 && bm == null; attempt++) {
                         try {
-                            if (System.currentTimeMillis() - thumbHostDownAt < 60000) {
-                                continue;
+                            if (!conn.isOpen() && !conn.connect(host)) {
+                                throw new java.io.IOException("connect fail");
                             }
-                            if (it.id != null) {
-                                File f = new File(localDir, it.id + ".jpg");
-                                if (f.exists()) bm = BitmapFactory.decodeFile(f.getAbsolutePath());
-                            }
-                            if (bm == null) {
-                                java.net.URL u = new java.net.URL(it.thumb);
-                                String host = u.getHost();
-                                String path = u.getFile();
-                                for (int attempt = 0; attempt < 2 && bm == null; attempt++) {
-                                    try {
-                                        // 复用已有连接；断了才重新握手
-                                        if (!conn.isOpen() && !conn.connect(host)) {
-                                            throw new java.io.IOException("connect fail");
-                                        }
-                                        byte[] data = conn.get(path);
-                                        bm = BitmapFactory.decodeByteArray(data, 0, data.length);
-                                    } catch (Throwable e) {
-                                        conn.close();
-                                    }
-                                }
-                                if (bm == null && System.currentTimeMillis() - thumbHostDownAt >= 60000) {
-                                    try {
-                                        bm = fetchBitmap(it.thumb);
-                                    } catch (Throwable e2) { }
-                                }
-                            }
+                            byte[] data = conn.get(path);
+                            bm = BitmapFactory.decodeByteArray(data, 0, data.length);
                         } catch (Throwable e) {
                             conn.close();
-                            if (thumbFailStreak.incrementAndGet() >= 10) {
-                                thumbHostDownAt = System.currentTimeMillis();
-                                thumbFailStreak.set(0);
-                            }
                         }
-                        if (bm == null) continue;
-                        thumbFailStreak.set(0);
-                        synchronized (searchThumbs) { searchThumbs.put(it.id, bm); }
-                        ui.post(new Runnable() {
-                            public void run() { rankAdapter.notifyDataSetChanged(); }
-                        });
                     }
-                    conn.close();
+                    if (bm == null) {
+                        try { bm = fetchBitmap(it.thumb); } catch (Throwable e2) { }
+                    }
                 }
-            }).start();
+                if (bm != null) {
+                    thumbFailStreak.set(0);
+                    synchronized (searchThumbs) { searchThumbs.put(vitId, bm); }
+                    ui.post(new Runnable() {
+                        public void run() {
+                            if (rankAdapter != null) rankAdapter.notifyDataSetChanged();
+                        }
+                    });
+                } else if (thumbFailStreak.incrementAndGet() >= 10) {
+                    thumbHostDownAt = System.currentTimeMillis();
+                    thumbFailStreak.set(0);
+                }
+            } catch (Throwable e) {
+                android.util.Log.w("iwaraRank", "thumb fail " + vitId + " " + e);
+            } finally {
+                thumbPending.remove(vitId);
+            }
+        }
+        conn.close();
+        synchronized (MainActivity.class) {
+            if (thumbQ.isEmpty()) thumbWorkersUp = false;
         }
     }
 
@@ -6711,7 +6745,11 @@ public class MainActivity extends Activity {
             if (d.length() > 16) d = d.substring(0, 16);
             t2.setText((it.uploader == null ? "" : it.uploader) + "  ·  " + d);
             Bitmap bm = searchThumbs.get(it.id);
-            if (bm != null) img.setImageBitmap(bm); else img.setImageDrawable(null);
+            if (bm != null) img.setImageBitmap(bm);
+            else {
+                img.setImageDrawable(null);
+                if (data == rankResults) requestThumb(it);
+            }
             boolean showCb = selecting && (data == rankResults
                     ? "rank".equals(selScope)
                     : (data == authorItems ? "author".equals(selScope) : "search".equals(selScope)));
