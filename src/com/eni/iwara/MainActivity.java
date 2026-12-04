@@ -7297,6 +7297,23 @@ public class MainActivity extends Activity {
             chrome.addView(flashTv, flp);
             final Flash flash = new Flash(flashTv);
 
+            // 倍速提示：顶部居中、小字、半透明
+            final TextView speedTv = new TextView(this);
+            speedTv.setTextColor(Color.parseColor("#EEFFFFFF"));
+            speedTv.setTextSize(11);
+            android.graphics.drawable.GradientDrawable spd = new android.graphics.drawable.GradientDrawable();
+            spd.setColor(Color.parseColor("#3D000000"));
+            spd.setCornerRadius(dp(9));
+            speedTv.setBackground(spd);
+            speedTv.setPadding(dp(8), dp(3), dp(8), dp(3));
+            speedTv.setVisibility(View.GONE);
+            FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+            slp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            slp.topMargin = dp(8);
+            chrome.addView(speedTv, slp);
+            final Flash speedHint = new Flash(speedTv);
+
             final ImageButton lockShow = new ImageButton(this);
             int ukId = getResources().getIdentifier("ic_lock", "drawable", getPackageName());
             if (ukId != 0) lockShow.setImageResource(ukId);
@@ -7355,7 +7372,7 @@ public class MainActivity extends Activity {
                     try {
                         longFired[0] = true;
                         p.setSpeed(3f);
-                        flash.sticky("3× 倍速播放中");
+                        speedHint.sticky("3× 倍速播放中");
                     } catch (Throwable e) { }
                 }
             };
@@ -7427,7 +7444,7 @@ public class MainActivity extends Activity {
                             swSeek[0] = true;
                             lpHandler.removeCallbacks(longPress);
                             p.setSpeed(playSpeed);
-                            flash.hideNow();
+                            speedHint.hideNow();
                         }
                         if (swSeek[0]) {
                             int dur = Math.max(1, p.getDuration());
@@ -7465,7 +7482,7 @@ public class MainActivity extends Activity {
                         if (longFired[0]) {
                             longFired[0] = false;
                             p.setSpeed(playSpeed);
-                            flash.hideNow();
+                            speedHint.hideNow();
                         } else {
                             long now = System.currentTimeMillis();
                             if (now - lastTapTime[0] < 300
@@ -7490,7 +7507,7 @@ public class MainActivity extends Activity {
                         if (longFired[0]) {
                             longFired[0] = false;
                             p.setSpeed(playSpeed);
-                            flash.hideNow();
+                            speedHint.hideNow();
                         }
                         return true;
                     }
