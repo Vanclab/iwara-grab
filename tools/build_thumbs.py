@@ -24,7 +24,7 @@ def grab(item):
     vid, url = item
     try:
         req = urllib.request.Request(url, headers=HEAD)
-        with urllib.request.urlopen(req, timeout=25) as r:
+        with urllib.request.urlopen(req, timeout=8) as r:
             raw = r.read()
         im = Image.open(io.BytesIO(raw)).convert("RGB")
         w, h = im.size
@@ -45,7 +45,7 @@ def build(src, dst):
     items = json.load(open(src, encoding="utf-8"))["items"]
     todo = [(it["id"], it["th"]) for it in items if it.get("id") and it.get("th")]
     got = {}
-    with ThreadPoolExecutor(max_workers=16) as ex:
+    with ThreadPoolExecutor(max_workers=32) as ex:
         for vid, data in ex.map(grab, todo):
             if data:
                 got[vid] = data
