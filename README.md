@@ -14,7 +14,7 @@
 [![VPN](https://img.shields.io/badge/VPN-not_required-brightgreen)](#)
 [![root](https://img.shields.io/badge/root-not_required-brightgreen)](#)
 
-一个极其轻量的 Android 小工具（不到 100 KB）：粘贴 iwara.tv 链接就能下载或在线播放，**不用改 DNS、不用 root、不用代理**。
+一个极其轻量的 Android 小工具（不到 200 KB）：粘贴 iwara.tv 链接就能下载或在线播放，**不用改 DNS、不用 root、不用代理**。
 
 之所以做得出来，是因为它不信任系统的域名解析——App 自己直连 Cloudflare 边缘节点、自己完成 TLS，所以运营商级别的 DNS 污染对它无效。
 
@@ -63,7 +63,7 @@ variants/AccountProviderLogin.java            登录实现
 
 ## 功能
 
-- **下载**：粘贴链接 → 选画质 → 存到 `Download/DSH-Go/`，自动扫进相册
+- **下载**：粘贴链接 → 选画质 → 存到 `Download/Idownload/`（可在设置里改），自动扫进相册
 - **在线播放**：内置本地转发（127.0.0.1），播放器只连本地地址，出站由 App 走自己的 TLS 通道
 - **画质选择**：Source（原画）/ 540 / 360，按钮右段可直接切换；所选档位不存在时自动降一档
 - **断点续传**：下载中断后再点一次，从断点接着走（`.part` 文件落盘，完成才改名）
@@ -79,7 +79,7 @@ variants/AccountProviderLogin.java            登录实现
 - **应用内更新**：直接下载 Release 里的 APK 并拉起系统安装器，不用跳浏览器
 - **播放器**：TextureView 渲染，旋转即切换系统横屏；长按 4 倍速、左右滑动调进度、倍速/画质弹窗随画面旋转
 - **在线缓存**：边播边存盘，保留最近 3 部，拖动已缓存区间即时定位
-- **Tags**：播放页显示作品标签（分类/角色/普通按类型淡色区分），点一下跳到搜索页直接搜该标签
+- **Tags**：播放页显示作品标签（分类/角色/来源/普通按类型淡色区分），点一下跳到搜索页直接搜该标签
 - **夜间模式**：顶栏一键切换，原地换色不重载，播放不中断
 - **多节点容错**：启动时用 DoH（`doh.pub`）拿真实 IP，失败回退内置节点池
 - **端口回退**：443 → 2053 → 8443，应对只封部分端口的网络
@@ -111,16 +111,17 @@ variants/AccountProviderLogin.java            登录实现
 3. **握手纳入重试**：TCP 连上后立刻做 TLS 握手，握手失败（证书不对/被重置）就换下一个节点，不会把流量交给可疑 IP。
 4. **手写 HTTP/1.1**：没有引入 OkHttp 等任何依赖，自己处理 301/302、`Transfer-Encoding: chunked`、`Content-Encoding: gzip`、`Range`。
 5. **本地转发**：在线播放时在 `127.0.0.1` 起一个最小 HTTP 服务，把 `Range` 请求原样转给上游并把结果流式吐回，播放器全程只见本地地址。
+6. **图床绕过**：`files.iwara.tv` 在部分网络被按 SNI 阻断，App 用 `api.iwara.tv` 的服务器名完成握手、请求头仍写 `Host: files.iwara.tv`，封面照常可取。
 
 ## 已知限制
 
 - 校园网 / 企业网如果按 **SNI 域名**做拦截，本工具无法绕过（这不是 IP 封锁，换节点也没用）
-- 不支持倍速、字幕、投屏
+- 不支持字幕、投屏
 - 自签证书，无法通过应用商店更新
 
 ## English
 
-**iwara-grab** is a tiny Android client for downloading and streaming videos from iwara.tv — **no VPN, no root, no system DNS change**. The APK is under 100 KB and contains no third-party libraries.
+**iwara-grab** is a tiny Android client for downloading and streaming videos from iwara.tv — **no VPN, no root, no system DNS change**. The APK is under 200 KB and contains no third-party libraries.
 
 It works because it never trusts the system resolver: the app connects straight to Cloudflare edge IPs, performs TLS itself with the real SNI, and hand-rolls HTTP/1.1 (including chunked transfer, gzip and Range requests). DNS poisoning therefore has nothing to poison.
 
@@ -130,11 +131,11 @@ It works because it never trusts the system resolver: the app connects straight 
 
 ### Features
 
-- **Download** — paste a link, pick a quality (`Source / 540 / 360`), files land in `Download/DSH-Go/` and are indexed by the gallery.
+- **Download** — paste a link, pick a quality (`Source / 540 / 360`), files land in `Download/Idownload/` (configurable) and are indexed by the gallery.
 - **Resumable** — writes to a `.part` file; interrupted downloads continue from where they stopped.
 - **Queue** — paste several links at once; downloads run concurrently (default 3, adjustable 1–5).
 - **Streaming** — a local `127.0.0.1` proxy feeds the player, so playback bypasses the poisoned DNS too. Quality can be switched while playing without losing progress.
-- **Search & ranking** — browse by tag, author name or profile URL; a ranking page builds today / this week / this year lists sorted by likes or views.
+- **Search & ranking** — browse by title, tag, author name or profile URL; the ranking page shows trending 24 h / 7 d lists sorted by likes or views, precomputed every three hours by GitHub Actions and shipped as static data.
 - **Notifications**, per-frame thumbnails, custom download directory, cache management, in-app update check against GitHub Releases.
 
 ### Install
@@ -161,11 +162,12 @@ The script runs `aapt2 compile` → `aapt2 link` → `javac` → `dx` → packag
 3. Try `443 → 2053 → 8443` and every edge IP until one completes the handshake.
 4. Parse HTTP/1.1 by hand: redirects, `Transfer-Encoding: chunked`, `Content-Encoding: gzip`, `Range`.
 5. For streaming, serve the upstream bytes through a minimal local HTTP server so the player only ever talks to `127.0.0.1`.
+6. Thumbnails sit behind SNI filtering on some networks; the app completes the handshake with `api.iwara.tv`'s name while sending `Host: files.iwara.tv`, which Cloudflare routes correctly.
 
 ### Known limitations
 
 - Cannot bypass **SNI-based** blocking (e.g. a campus network filtering `pixiv.net`). That is a different layer and requires a tunnel.
-- No playback speed control, subtitles or casting.
+- No subtitles or casting.
 - Self-signed certificate: no store updates, sideload only.
 
 ## 更新日志
