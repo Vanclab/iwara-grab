@@ -2552,8 +2552,12 @@ public class MainActivity extends Activity {
     String apiJson(String method, String path, String json) throws Exception {
         Map<String, String> h = new HashMap<String, String>();
         h.put("Accept", "application/json, text/plain, */*");
+        h.put("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
         h.put("Origin", "https://www.iwara.tv");
         h.put("Referer", "https://www.iwara.tv/");
+        h.put("Sec-Fetch-Dest", "empty");
+        h.put("Sec-Fetch-Mode", "cors");
+        h.put("Sec-Fetch-Site", "same-site");
         if (json != null) h.put("Content-Type", "application/json");
         if (account != null) account.authHeaders(h);
         String url = "https://api.iwara.tv" + path;

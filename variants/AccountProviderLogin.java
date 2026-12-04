@@ -189,6 +189,10 @@ class AccountProviderImpl implements AccountProvider {
                             if (s2.contains("连不上") || s2.contains("重置") || s2.contains("Socket")
                                     || s2.contains("timeout") || s2.contains("超时")) {
                                 s2 = "网络连不上 Iwara（" + sec + "s），换个网络或开代理再试";
+                            } else if (s2.toLowerCase().contains("forbidden")
+                                    || s2.toLowerCase().contains("toomany")
+                                    || s2.contains("频繁")) {
+                                s2 = "试太多次被 Iwara 临时限制，等 10 分钟或换 4G 再登";
                             } else {
                                 s2 = s2 + "（" + sec + "s）";
                             }
