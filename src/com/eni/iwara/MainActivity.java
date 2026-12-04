@@ -3149,6 +3149,12 @@ public class MainActivity extends Activity {
         stats.setPadding(0, dp(4), 0, dp(12));
         body.addView(stats);
 
+        final LinearLayout tagsBox = new LinearLayout(this);
+        tagsBox.setOrientation(LinearLayout.VERTICAL);
+        tagsBox.setPadding(0, 0, 0, dp(6));
+        tagsBox.setVisibility(View.GONE);
+        body.addView(tagsBox);
+
         final Button fav = new Button(this);
         styleFlat(fav, "收藏", 15);
         fav.setTextColor(cText());
@@ -3529,6 +3535,7 @@ public class MainActivity extends Activity {
                                 }
                             }
                             stats.setText("播放 " + views + "  ·  点赞 " + likes);
+                            renderTags(tagsBox, o.optJSONArray("tags"), false);
                         }
                     });
                 } catch (Throwable e) { }
@@ -5967,6 +5974,123 @@ public class MainActivity extends Activity {
         } else {
             loadVideos("user=" + c[1] + "&sort=date", "作者 " + c[2].replace("作者：", ""), false);
         }
+    }
+
+    /** 标签胶囊：按类型淡色区分，超过 3 行折叠成 +N */
+    private void renderTags(final LinearLayout box, JSONArray tags, boolean expanded) {
+        if (box == null) return;
+        if (tags == null || tags.length() == 0) {
+            box.setVisibility(View.GONE);
+            return;
+        }
+        box.removeAllViews();
+        box.setVisibility(View.VISIBLE);
+        final int maxW = getResources().getDisplayMetrics().widthPixels - dp(32);
+        LinearLayout row = null;
+        int used = 0;
+        int rows = 0;
+        int shown = 0;
+        final int total = tags.length();
+        for (int i = 0; i < total; i++) {
+            JSONObject t = tags.optJSONObject(i);
+            if (t == null) continue;
+            final String id = t.optString("id", "");
+            if (id.length() == 0) continue;
+            String type = t.optString("type", "general");
+            TextView chip = new TextView(this);
+            chip.setText(id);
+            chip.setTextSize(11);
+            chip.setSingleLine(true);
+            chip.setGravity(Gravity.CENTER);
+            chip.setIncludeFontPadding(false);
+            chip.setPadding(dp(10), dp(5), dp(10), dp(5));
+            int[] colors = tagColors(type);
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setCornerRadius(dp(13));
+            bg.setColor(colors[0]);
+            chip.setBackground(bg);
+            chip.setTextColor(colors[1]);
+            chip.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { searchTag(id); }
+            });
+            int chipW = dp(id.length() * 7 + 22);
+            int gap = dp(6);
+            if (rows >= 3 && !expanded) break;
+            if (row == null || used + chipW + gap > maxW) {
+                if (rows == 3 && !expanded) break;
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                if (rows > 0) row.setPadding(0, gap, 0, 0);
+                box.addView(row);
+                rows++;
+                used = 0;
+            } else {
+                used += gap;
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(26));
+            lp.rightMargin = gap;
+            row.addView(chip, lp);
+            used += chipW;
+            shown++;
+        }
+        if (shown < total) {
+            final int rest = total - shown;
+            TextView more = new TextView(this);
+            more.setText("+" + rest);
+            more.setTextSize(11);
+            more.setGravity(Gravity.CENTER);
+            more.setIncludeFontPadding(false);
+            more.setPadding(dp(10), dp(5), dp(10), dp(5));
+            int[] mc = tagColors("general");
+            android.graphics.drawable.GradientDrawable mbg = new android.graphics.drawable.GradientDrawable();
+            mbg.setCornerRadius(dp(13));
+            mbg.setColor(mc[0]);
+            more.setBackground(mbg);
+            more.setTextColor(mc[1]);
+            more.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { renderTags(box, tags, true); }
+            });
+            if (row == null) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                box.addView(row);
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(26));
+            lp.rightMargin = dp(6);
+            row.addView(more, lp);
+        }
+    }
+
+    /** 分类/角色/普通标签各用一档淡色，避免抢标题 */
+    private int[] tagColors(String type) {
+        int fg;
+        if ("category".equals(type)) fg = cAccent();
+        else if ("character".equals(type)) fg = 0xFFB07A4E;
+        else if ("copyright".equals(type)) fg = 0xFF6E8FA6;
+        else fg = cText2();
+        int bg = mixColor(fg, cBg(), 0.16f);
+        return new int[] { bg, fg };
+    }
+
+    private static int mixColor(int fg, int bg, float ratio) {
+        int r = (int) (Color.red(fg) * ratio + Color.red(bg) * (1 - ratio));
+        int g = (int) (Color.green(fg) * ratio + Color.green(bg) * (1 - ratio));
+        int b = (int) (Color.blue(fg) * ratio + Color.blue(bg) * (1 - ratio));
+        return Color.rgb(r, g, b);
+    }
+
+    /** 点标签：切到搜索页、模式设为 Tag、直接搜 */
+    private void searchTag(final String tag) {
+        searchMode = "tag";
+        try { applyModeStyle(); } catch (Throwable e) { }
+        if (searchInput != null) {
+            searchInput.setText(tag);
+            try { prefs.edit().putString("stext", tag).apply(); } catch (Throwable e) { }
+        }
+        try { showTab(1); } catch (Throwable e) { }
+        loadVideos("tags=" + tag + "&sort=date", "标签 " + tag, false);
     }
 
     private void setLoading(final boolean on) {
