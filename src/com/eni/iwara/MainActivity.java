@@ -5324,6 +5324,15 @@ public class MainActivity extends Activity {
             public void onClick(View x) { runRanking(); }
         });
 
+        rankList.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            public void onScrollStateChanged(android.widget.AbsListView v, int state) {
+                if (state == android.widget.AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+                    loadVisibleRankThumbs();
+                }
+            }
+
+            public void onScroll(android.widget.AbsListView v, int first, int visible, int total) { }
+        });
         rankList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             public void onItemClick(AdapterView<?> p, View vw, int pos, long id) {
                 if (pos < 0 || pos >= rankResults.size()) return;
@@ -5620,6 +5629,9 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 图床最近一次连不上的时间；短时间内不再反复尝试，免得每张图都卡住 */
+    private static volatile long thumbHostDownAt = 0;
+
     /** 复用同一条 TLS 连接连续取图：单张图的瓶颈是握手（1 秒多），不是图片本身（8KB） */
     static class ThumbConn {
         private java.net.Socket raw;
@@ -5632,6 +5644,10 @@ public class MainActivity extends Activity {
             try { if (ssl != null) ssl.close(); } catch (Throwable e) { }
             try { if (raw != null) raw.close(); } catch (Throwable e) { }
             ssl = null; raw = null; in = null; out = null;
+        }
+
+        boolean isOpen() {
+            return ssl != null && !ssl.isClosed() && in != null && out != null;
         }
 
         boolean connect(String h) {
@@ -5655,17 +5671,18 @@ public class MainActivity extends Activity {
                     return false;
                 }
             }
-            int[] ports = { 443, 2053, 8443 };
+            int[] ports = { 443 };
             for (int pi = 0; pi < ports.length; pi++) {
-                for (int k = 0; k < ips.length && k < 4; k++) {
+                for (int k = 0; k < ips.length && k < 2; k++) {
                     java.net.Socket t = null;
                     try {
                         t = new java.net.Socket();
-                        t.connect(new java.net.InetSocketAddress(ips[k], ports[pi]), 4000);
+                        t.connect(new java.net.InetSocketAddress(ips[k], ports[pi]), 2500);
                         t.setSoTimeout(20000);
+                        String sni = h.startsWith("files.") ? "api.iwara.tv" : h;
                         javax.net.ssl.SSLSocket st = (javax.net.ssl.SSLSocket)
                                 ((javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault())
-                                        .createSocket(t, h, ports[pi], true);
+                                        .createSocket(t, sni, ports[pi], true);
                         st.startHandshake();
                         raw = t;
                         ssl = st;
@@ -5746,11 +5763,24 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void loadVisibleRankThumbs() {
+        if (rankList == null || rankResults.isEmpty()) return;
+        int first = rankList.getFirstVisiblePosition();
+        int last = rankList.getLastVisiblePosition();
+        if (first < 0) first = 0;
+        if (last < first) last = first + 8;
+        int from = Math.max(0, first - 8);
+        int to = Math.min(rankResults.size(), last + 9);
+        if (to <= from) return;
+        List<VideoItem> window = new ArrayList<VideoItem>(rankResults.subList(from, to));
+        loadThumbsFor(window);
+    }
+
     private void loadThumbsFor(final List<VideoItem> list) {
         final File localDir = rankThumbDir(rankWindow);
         final java.util.concurrent.atomic.AtomicInteger idx =
                 new java.util.concurrent.atomic.AtomicInteger(0);
-        for (int w = 0; w < 3; w++) {
+        for (int w = 0; w < 4; w++) {
             new Thread(new Runnable() {
                 public void run() {
                     ThumbConn conn = new ThumbConn();
@@ -5761,6 +5791,9 @@ public class MainActivity extends Activity {
                         if (it.thumb == null || searchThumbs.containsKey(it.id)) continue;
                         Bitmap bm = null;
                         try {
+                            if (System.currentTimeMillis() - thumbHostDownAt < 300000) {
+                                continue;
+                            }
                             if (it.id != null) {
                                 File f = new File(localDir, it.id + ".jpg");
                                 if (f.exists()) bm = BitmapFactory.decodeFile(f.getAbsolutePath());
@@ -5771,17 +5804,24 @@ public class MainActivity extends Activity {
                                 String path = u.getFile();
                                 for (int attempt = 0; attempt < 2 && bm == null; attempt++) {
                                     try {
-                                        if (!conn.connect(host)) throw new java.io.IOException("connect fail");
+                                        // 复用已有连接；断了才重新握手
+                                        if (!conn.isOpen() && !conn.connect(host)) {
+                                            throw new java.io.IOException("connect fail");
+                                        }
                                         byte[] data = conn.get(path);
                                         bm = BitmapFactory.decodeByteArray(data, 0, data.length);
                                     } catch (Throwable e) {
                                         conn.close();
                                     }
                                 }
-                                if (bm == null) bm = fetchBitmap(it.thumb);
+                                if (bm == null) {
+                                    if (System.currentTimeMillis() - thumbHostDownAt < 300000) continue;
+                                    bm = fetchBitmap(it.thumb);
+                                }
                             }
                         } catch (Throwable e) {
                             conn.close();
+                            thumbHostDownAt = System.currentTimeMillis();
                         }
                         if (bm == null) continue;
                         synchronized (searchThumbs) { searchThumbs.put(it.id, bm); }
@@ -5851,7 +5891,7 @@ public class MainActivity extends Activity {
                 if (rankAdapter != null) rankAdapter.notifyDataSetChanged();
                 rankRunning = false;
                 updateRankStatus();
-                loadThumbsFor(rankResults);
+                loadVisibleRankThumbs();
             }
         });
     }
@@ -8322,8 +8362,9 @@ public class MainActivity extends Activity {
                             t = new Socket();
                             t.connect(new InetSocketAddress(use[k], PORTS[pi]), 3000);
                             t.setSoTimeout(60000);
+                            String sniHost = host.startsWith("files.") ? "api.iwara.tv" : host;
                             SSLSocket st = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
-                                    .createSocket(t, host, PORTS[pi], true);
+                                    .createSocket(t, sniHost, PORTS[pi], true);
                             st.startHandshake();
                             raw = t;
                             ssl = st;
