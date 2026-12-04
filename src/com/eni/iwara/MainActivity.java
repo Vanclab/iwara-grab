@@ -181,7 +181,7 @@ public class MainActivity extends Activity {
 
     private static final String REPO = "Vanclab/iwara-grab";
     // 本构建来自无登录分支：收藏/关注只存本机；更新走正式版通道
-    private static final boolean DEV_CHANNEL = false;
+    private static final boolean DEV_CHANNEL = true;
     private static final String REPO_URL = "https://github.com/Vanclab/iwara-grab";
     private View searchView;
     private EditText searchInput;
