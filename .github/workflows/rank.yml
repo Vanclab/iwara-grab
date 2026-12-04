@@ -1,0 +1,36 @@
+name: rank-data
+
+on:
+  schedule:
+    - cron: "0 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rank-data
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: no-login
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Generate rank.json
+        run: python3 tools/build_rank.py
+      - name: Commit if changed
+        run: |
+          if [ -z "$(git status --porcelain data/rank.json)" ]; then
+            echo "no change"; exit 0
+          fi
+          git config user.name "rank-bot"
+          git config user.email "rank-bot@users.noreply.github.com"
+          git add data/rank.json
+          git commit -m "data: refresh rank.json [skip ci]"
+          git push origin no-login

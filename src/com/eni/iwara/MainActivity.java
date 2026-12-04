@@ -5362,6 +5362,46 @@ public class MainActivity extends Activity {
         return v;
     }
 
+    /** 服务器预计算的榜单（GitHub Actions 定时生成，CDN 分发） */
+    private static final String[] STATIC_RANK_URLS = {
+            "https://cdn.jsdelivr.net/gh/Vanclab/iwara-grab@no-login/data/rank.json",
+            "https://raw.githubusercontent.com/Vanclab/iwara-grab/no-login/data/rank.json"
+    };
+
+    private boolean loadStaticRank() {
+        for (int u = 0; u < STATIC_RANK_URLS.length; u++) {
+            try {
+                JSONObject o = new JSONObject(httpText(STATIC_RANK_URLS[u], null));
+                JSONArray a = o.optJSONArray("items");
+                if (a == null || a.length() < 20) continue;
+                List<VideoItem> got = new ArrayList<VideoItem>();
+                for (int i = 0; i < a.length(); i++) {
+                    JSONObject x = a.getJSONObject(i);
+                    VideoItem it = new VideoItem();
+                    it.id = x.optString("id");
+                    it.title = x.optString("t");
+                    it.uploader = x.optString("u");
+                    it.date = x.optString("d");
+                    it.likes = x.optLong("l", 0);
+                    it.views = x.optLong("v", 0);
+                    String th = x.optString("th");
+                    it.thumb = th.length() == 0 ? null : th;
+                    got.add(it);
+                }
+                synchronized (rankFetched) {
+                    rankFetched.clear();
+                    rankFetched.addAll(got);
+                }
+                rankPagesFetched = Math.max(1, got.size() / 50);
+                android.util.Log.i("iwaraRank", "static ok " + got.size() + " from " + STATIC_RANK_URLS[u]);
+                return true;
+            } catch (Throwable e) {
+                android.util.Log.w("iwaraRank", "static fail " + STATIC_RANK_URLS[u] + " " + e);
+            }
+        }
+        return false;
+    }
+
     private File rankCacheFile(String w) {
         return new File(getFilesDir(), "rank_" + w + ".json");
     }
@@ -5516,12 +5556,19 @@ public class MainActivity extends Activity {
                             + "&limit=50", null));
             JSONArray arr = d.optJSONArray("results");
             if (arr == null || arr.length() == 0) break;
-            rankFetched.addAll(parseItems(arr));
+            List<VideoItem> page = parseItems(arr);
+            java.util.HashSet<String> have = new java.util.HashSet<String>();
+            for (int k = 0; k < rankFetched.size(); k++) have.add(rankFetched.get(k).id);
+            for (int k = 0; k < page.size(); k++) {
+                VideoItem it = page.get(k);
+                if (it.id != null && have.add(it.id)) rankFetched.add(it);
+            }
             rankPagesFetched++;
             final int got = rankFetched.size();
             ui.post(new Runnable() {
                 public void run() {
                     if (rankStatus != null) rankStatus.setText("已抓 " + got + " 条…");
+                    rebuildRank(true);
                 }
             });
             if (arr.length() < 50) break;
@@ -5617,8 +5664,10 @@ public class MainActivity extends Activity {
                         rankFetched.clear();
                         rankPagesFetched = 0;
                     }
-                    fetchRankPages(initial);
-                    rebuildRank(true);
+                    if (!loadStaticRank()) fetchRankPages(initial);
+                    ui.post(new Runnable() {
+                        public void run() { rebuildRank(true); }
+                    });
                     saveRankCache(rankWindow);
                 } catch (final Throwable e) {
                     ui.post(new Runnable() {
