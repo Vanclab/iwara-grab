@@ -5624,7 +5624,7 @@ public class MainActivity extends Activity {
         final File localDir = rankThumbDir(rankWindow);
         final java.util.concurrent.atomic.AtomicInteger idx =
                 new java.util.concurrent.atomic.AtomicInteger(0);
-        for (int w = 0; w < 4; w++) {
+        for (int w = 0; w < 8; w++) {
             new Thread(new Runnable() {
                 public void run() {
                     while (true) {
