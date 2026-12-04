@@ -109,7 +109,17 @@ public class MainActivity extends Activity {
     private static volatile String[] CF_IPS = BUILTIN_IPS;
     private static volatile String dnsSource = "内置";
     private static volatile long lastResolveAt = 0;
-    private static volatile String lastGoodIp = null;
+    /** 上次连通的节点，按域名分开记录（曾经把 GitHub 的 IP 当成 Iwara 节点用） */
+    private static final java.util.HashMap<String, String> LAST_GOOD =
+            new java.util.HashMap<String, String>();
+
+    private static String lastGoodFor(String host) {
+        synchronized (LAST_GOOD) { return LAST_GOOD.get(host); }
+    }
+
+    private static void markGood(String host, String ip) {
+        synchronized (LAST_GOOD) { LAST_GOOD.put(host, ip); }
+    }
     /** 系统 DNS 解析缓存：host -> "ip,ip|解出时间" */
     private static final java.util.HashMap<String, String> SYS_DNS = new java.util.HashMap<String, String>();
     private LinearLayout homeView;
@@ -4374,13 +4384,20 @@ public class MainActivity extends Activity {
 
     // ---------- 网络诊断 ----------
 
+    private String shortMsg(Throwable e) {
+        String m = String.valueOf(e.getMessage());
+        if (m == null) m = e.getClass().getSimpleName();
+        return m.length() > 60 ? m.substring(0, 60) : m;
+    }
+
     private void networkDiagnose() {
         toast("测试中…");
         new Thread(new Runnable() {
             public void run() {
                 StringBuilder sb = new StringBuilder();
                 sb.append("DNS 来源：").append(dnsSource == null ? "内置" : dnsSource).append("\n");
-                sb.append("最近可用 IP：").append(lastGoodIp == null ? "未记录" : lastGoodIp).append("\n");
+                String lg = lastGoodFor("api.iwara.tv");
+                sb.append("最近可用 IP：").append(lg == null ? "未记录" : lg).append("\n");
                 sb.append("候选节点：").append(CF_IPS.length).append(" 个\n");
                 sb.append("—— 实测 ——\n");
                 int okCount = 0;
@@ -4398,7 +4415,48 @@ public class MainActivity extends Activity {
                         }
                     }
                 }
-                sb.append(okCount > 0 ? "结论：可用" : "结论：全部失败，点重新解析");
+                // 真实 API 请求（握手成功不代表 HTTP 通）
+                sb.append("—— API ——\n");
+                try {
+                    long t0 = System.currentTimeMillis();
+                    Map<String, String> h = new HashMap<String, String>();
+                    h.put("Accept", "application/json, text/plain, */*");
+                    Http r = open("GET", "https://api.iwara.tv/user", h, null);
+                    String c = String.valueOf(r.code);
+                    try { r.body.close(); } catch (Throwable e) { }
+                    r.close();
+                    sb.append("GET /user → ").append(c)
+                            .append("  ").append(System.currentTimeMillis() - t0).append("ms\n");
+                } catch (Throwable e) {
+                    sb.append("GET /user → 失败：").append(shortMsg(e)).append("\n");
+                }
+                try {
+                    long t0 = System.currentTimeMillis();
+                    Map<String, String> h = new HashMap<String, String>();
+                    h.put("Accept", "application/json, text/plain, */*");
+                    h.put("Content-Type", "application/json");
+                    h.put("Origin", "https://www.iwara.tv");
+                    h.put("Referer", "https://www.iwara.tv/");
+                    Http r = open("POST", "https://api.iwara.tv/user/login", h,
+                            "{\"email\":\"diag@example.com\",\"password\":\"x\"}");
+                    String c = String.valueOf(r.code);
+                    String body = "";
+                    try {
+                        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[2048];
+                        int n;
+                        while ((n = r.body.read(buf)) > 0) bo.write(buf, 0, n);
+                        body = new String(bo.toByteArray(), "UTF-8");
+                    } catch (Throwable e) { }
+                    r.close();
+                    sb.append("POST /user/login → ").append(c)
+                            .append("  ").append(System.currentTimeMillis() - t0).append("ms")
+                            .append(body.length() > 0 ? "  " + (body.length() > 60 ? body.substring(0, 60) : body) : "")
+                            .append("\n");
+                } catch (Throwable e) {
+                    sb.append("POST /user/login → 失败：").append(shortMsg(e)).append("\n");
+                }
+                sb.append(okCount > 0 ? "结论：节点可用" : "结论：节点全部失败，点重新解析");
                 final String msg = sb.toString();
                 ui.post(new Runnable() {
                     public void run() {
@@ -5443,12 +5501,13 @@ public class MainActivity extends Activity {
             String[] ips;
             if (h.endsWith("iwara.tv")) {
                 ips = CF_IPS;
-                if (lastGoodIp != null && ips.length > 1 && !lastGoodIp.equals(ips[0])) {
+                String lg2 = lastGoodFor(h);
+                if (lg2 != null && ips.length > 1 && !lg2.equals(ips[0])) {
                     String[] re = new String[ips.length];
-                    re[0] = lastGoodIp;
+                    re[0] = lg2;
                     int w = 1;
                     for (int i = 0; i < ips.length && w < re.length; i++) {
-                        if (!ips[i].equals(lastGoodIp)) re[w++] = ips[i];
+                        if (!ips[i].equals(lg2)) re[w++] = ips[i];
                     }
                     ips = re;
                 }
@@ -5472,11 +5531,15 @@ public class MainActivity extends Activity {
                                 ((javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault())
                                         .createSocket(t, sni, ports[pi], true);
                         st.startHandshake();
+                        if (h.endsWith("iwara.tv") && !certMatches(st, sni)) {
+                            throw new Exception("cert");
+                        }
                         raw = t;
                         ssl = st;
                         in = st.getInputStream();
                         out = st.getOutputStream();
                         host = h;
+                        markGood(h, ips[k]);
                         return true;
                     } catch (Throwable e) {
                         if (t != null) { try { t.close(); } catch (Throwable ex) { } }
@@ -8273,6 +8336,36 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** TLS 握手后核对证书域名，防止连到被投毒/劫持的 IP 上还以为通了 */
+    private static boolean certMatches(javax.net.ssl.SSLSocket st, String wantHost) {
+        try {
+            java.security.cert.Certificate[] cs = st.getSession().getPeerCertificates();
+            if (cs == null || cs.length == 0) return false;
+            java.security.cert.X509Certificate x = (java.security.cert.X509Certificate) cs[0];
+            String want = wantHost.toLowerCase();
+            try {
+                java.util.Collection<java.util.List<?>> sans = x.getSubjectAlternativeNames();
+                if (sans != null) {
+                    for (java.util.List<?> e : sans) {
+                        if (e == null || e.size() < 2) continue;
+                        Object v = e.get(1);
+                        if (!(v instanceof String)) continue;
+                        String d = ((String) v).toLowerCase();
+                        if (d.startsWith("*.")) {
+                            String suf = d.substring(1);
+                            if (want.endsWith(suf)) return true;
+                        } else if (d.equals(want)) {
+                            return true;
+                        }
+                    }
+                }
+            } catch (Throwable e) { }
+            return x.getSubjectX500Principal().getName().toLowerCase().contains("iwara.tv");
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
     private static String joinIps(String[] a) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < a.length; i++) {
@@ -8339,7 +8432,8 @@ public class MainActivity extends Activity {
                 String[] sys = sysIps(host);
                 for (int i = 0; i < sys.length; i++) if (!cand.contains(sys[i])) cand.add(sys[i]);
                 String[] base = CF_IPS;
-                if (lastGoodIp != null && !cand.contains(lastGoodIp)) cand.add(lastGoodIp);
+                String lg = lastGoodFor(host);
+                if (lg != null && !cand.contains(lg)) cand.add(lg);
                 for (int i = 0; i < base.length; i++) {
                     if (!cand.contains(base[i])) cand.add(base[i]);
                     if (cand.size() >= 10) break;
@@ -8369,9 +8463,12 @@ public class MainActivity extends Activity {
                             SSLSocket st = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
                                     .createSocket(t, sniHost, PORTS[pi], true);
                             st.startHandshake();
+                            if (iwara && !certMatches(st, sniHost)) {
+                                throw new Exception("证书不匹配");
+                            }
                             raw = t;
                             ssl = st;
-                            lastGoodIp = use[k];
+                            markGood(host, use[k]);
                         } catch (Exception e) {
                             lastErr = e;
                             tried++;
