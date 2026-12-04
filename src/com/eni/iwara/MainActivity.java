@@ -7015,6 +7015,18 @@ public class MainActivity extends Activity {
             h.removeCallbacks(hide);
             h.postDelayed(hide, ms);
         }
+
+        /** 常驻提示：不自动消失，直到 hideNow() */
+        void sticky(String s) {
+            h.removeCallbacks(hide);
+            tv.setText(s);
+            tv.setVisibility(View.VISIBLE);
+        }
+
+        void hideNow() {
+            h.removeCallbacks(hide);
+            tv.setVisibility(View.GONE);
+        }
     }
 
     private static String fmtTime(int ms) {
@@ -7336,13 +7348,14 @@ public class MainActivity extends Activity {
             final float[] baseAdj = new float[] { 0f };
             final int[] targetPos = new int[] { 0 };
 
-            // 手势：左右滑 = 调进度，长按 = 4 倍速，轻点 = 显示/隐藏控制条
+            // 手势：左右滑 = 调进度，长按 = 3 倍速，轻点 = 显示/隐藏控制条
             final Handler lpHandler = new Handler(Looper.getMainLooper());
             final Runnable longPress = new Runnable() {
                 public void run() {
                     try {
                         longFired[0] = true;
-                        p.setSpeed(4f);
+                        p.setSpeed(3f);
+                        flash.sticky("3× 倍速播放中");
                     } catch (Throwable e) { }
                 }
             };
@@ -7414,6 +7427,7 @@ public class MainActivity extends Activity {
                             swSeek[0] = true;
                             lpHandler.removeCallbacks(longPress);
                             p.setSpeed(playSpeed);
+                            flash.hideNow();
                         }
                         if (swSeek[0]) {
                             int dur = Math.max(1, p.getDuration());
@@ -7451,6 +7465,7 @@ public class MainActivity extends Activity {
                         if (longFired[0]) {
                             longFired[0] = false;
                             p.setSpeed(playSpeed);
+                            flash.hideNow();
                         } else {
                             long now = System.currentTimeMillis();
                             if (now - lastTapTime[0] < 300
@@ -7475,6 +7490,7 @@ public class MainActivity extends Activity {
                         if (longFired[0]) {
                             longFired[0] = false;
                             p.setSpeed(playSpeed);
+                            flash.hideNow();
                         }
                         return true;
                     }
