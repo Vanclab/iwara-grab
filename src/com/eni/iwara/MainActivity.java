@@ -5631,6 +5631,9 @@ public class MainActivity extends Activity {
 
     /** 图床最近一次连不上的时间；短时间内不再反复尝试，免得每张图都卡住 */
     private static volatile long thumbHostDownAt = 0;
+    /** 连续失败到一定次数才判定图床不可用，避免一张图失败就整批放弃 */
+    private static final java.util.concurrent.atomic.AtomicInteger thumbFailStreak =
+            new java.util.concurrent.atomic.AtomicInteger(0);
 
     /** 复用同一条 TLS 连接连续取图：单张图的瓶颈是握手（1 秒多），不是图片本身（8KB） */
     static class ThumbConn {
@@ -5769,8 +5772,8 @@ public class MainActivity extends Activity {
         int last = rankList.getLastVisiblePosition();
         if (first < 0) first = 0;
         if (last < first) last = first + 8;
-        int from = Math.max(0, first - 8);
-        int to = Math.min(rankResults.size(), last + 9);
+        int from = Math.max(0, first - 16);
+        int to = Math.min(rankResults.size(), last + 17);
         if (to <= from) return;
         List<VideoItem> window = new ArrayList<VideoItem>(rankResults.subList(from, to));
         loadThumbsFor(window);
@@ -5791,7 +5794,7 @@ public class MainActivity extends Activity {
                         if (it.thumb == null || searchThumbs.containsKey(it.id)) continue;
                         Bitmap bm = null;
                         try {
-                            if (System.currentTimeMillis() - thumbHostDownAt < 300000) {
+                            if (System.currentTimeMillis() - thumbHostDownAt < 60000) {
                                 continue;
                             }
                             if (it.id != null) {
@@ -5814,16 +5817,21 @@ public class MainActivity extends Activity {
                                         conn.close();
                                     }
                                 }
-                                if (bm == null) {
-                                    if (System.currentTimeMillis() - thumbHostDownAt < 300000) continue;
-                                    bm = fetchBitmap(it.thumb);
+                                if (bm == null && System.currentTimeMillis() - thumbHostDownAt >= 60000) {
+                                    try {
+                                        bm = fetchBitmap(it.thumb);
+                                    } catch (Throwable e2) { }
                                 }
                             }
                         } catch (Throwable e) {
                             conn.close();
-                            thumbHostDownAt = System.currentTimeMillis();
+                            if (thumbFailStreak.incrementAndGet() >= 10) {
+                                thumbHostDownAt = System.currentTimeMillis();
+                                thumbFailStreak.set(0);
+                            }
                         }
                         if (bm == null) continue;
+                        thumbFailStreak.set(0);
                         synchronized (searchThumbs) { searchThumbs.put(it.id, bm); }
                         ui.post(new Runnable() {
                             public void run() { rankAdapter.notifyDataSetChanged(); }
