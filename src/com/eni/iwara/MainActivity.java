@@ -181,7 +181,7 @@ public class MainActivity extends Activity {
 
     private static final String REPO = "Vanclab/iwara-grab";
     // 本构建来自无登录分支：收藏/关注只存本机；更新走正式版通道
-    private static final boolean DEV_CHANNEL = true;
+    private static final boolean DEV_CHANNEL = false;
     private static final String REPO_URL = "https://github.com/Vanclab/iwara-grab";
     private View searchView;
     private EditText searchInput;
@@ -5620,32 +5620,176 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 复用同一条 TLS 连接连续取图：单张图的瓶颈是握手（1 秒多），不是图片本身（8KB） */
+    static class ThumbConn {
+        private java.net.Socket raw;
+        private javax.net.ssl.SSLSocket ssl;
+        private java.io.InputStream in;
+        private java.io.OutputStream out;
+        private String host;
+
+        void close() {
+            try { if (ssl != null) ssl.close(); } catch (Throwable e) { }
+            try { if (raw != null) raw.close(); } catch (Throwable e) { }
+            ssl = null; raw = null; in = null; out = null;
+        }
+
+        boolean connect(String h) {
+            close();
+            String[] ips;
+            if (h.endsWith("iwara.tv")) {
+                ips = CF_IPS;
+                if (lastGoodIp != null && ips.length > 1 && !lastGoodIp.equals(ips[0])) {
+                    String[] re = new String[ips.length];
+                    re[0] = lastGoodIp;
+                    int w = 1;
+                    for (int i = 0; i < ips.length && w < re.length; i++) {
+                        if (!ips[i].equals(lastGoodIp)) re[w++] = ips[i];
+                    }
+                    ips = re;
+                }
+            } else {
+                try {
+                    ips = new String[] { java.net.InetAddress.getByName(h).getHostAddress() };
+                } catch (Throwable e) {
+                    return false;
+                }
+            }
+            int[] ports = { 443, 2053, 8443 };
+            for (int pi = 0; pi < ports.length; pi++) {
+                for (int k = 0; k < ips.length && k < 4; k++) {
+                    java.net.Socket t = null;
+                    try {
+                        t = new java.net.Socket();
+                        t.connect(new java.net.InetSocketAddress(ips[k], ports[pi]), 4000);
+                        t.setSoTimeout(20000);
+                        javax.net.ssl.SSLSocket st = (javax.net.ssl.SSLSocket)
+                                ((javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault())
+                                        .createSocket(t, h, ports[pi], true);
+                        st.startHandshake();
+                        raw = t;
+                        ssl = st;
+                        in = st.getInputStream();
+                        out = st.getOutputStream();
+                        host = h;
+                        return true;
+                    } catch (Throwable e) {
+                        if (t != null) { try { t.close(); } catch (Throwable ex) { } }
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static String readLine(java.io.InputStream is) throws Exception {
+            StringBuilder sb = new StringBuilder();
+            int c;
+            while ((c = is.read()) >= 0) {
+                if (c == '\n') break;
+                if (c != '\r') sb.append((char) c);
+                if (sb.length() > 4096) break;
+            }
+            if (c < 0 && sb.length() == 0) return null;
+            return sb.toString();
+        }
+
+        private static void readFully(java.io.InputStream is, byte[] buf, int len) throws Exception {
+            int off = 0;
+            while (off < len) {
+                int n = is.read(buf, off, len - off);
+                if (n < 0) throw new java.io.IOException("eof");
+                off += n;
+            }
+        }
+
+        byte[] get(String path) throws Exception {
+            String rq = "GET " + path + " HTTP/1.1\r\n"
+                    + "Host: " + host + "\r\n"
+                    + "User-Agent: " + UA + "\r\n"
+                    + "Referer: https://www.iwara.tv/\r\n"
+                    + "Accept: image/*,*/*\r\n"
+                    + "Connection: keep-alive\r\n\r\n";
+            out.write(rq.getBytes("UTF-8"));
+            out.flush();
+            String status = readLine(in);
+            if (status == null) throw new java.io.IOException("no status");
+            int sp = status.indexOf(' ');
+            int code = 0;
+            if (sp > 0 && status.length() > sp + 3) {
+                try { code = Integer.parseInt(status.substring(sp + 1, sp + 4)); } catch (Throwable e) { }
+            }
+            int len = -1;
+            boolean chunked = false;
+            boolean closeAfter = false;
+            String line;
+            while ((line = readLine(in)) != null && line.length() > 0) {
+                int c = line.indexOf(':');
+                if (c <= 0) continue;
+                String k = line.substring(0, c).trim().toLowerCase();
+                String v = line.substring(c + 1).trim();
+                if ("content-length".equals(k)) {
+                    try { len = Integer.parseInt(v); } catch (Throwable e) { }
+                } else if ("transfer-encoding".equals(k) && v.toLowerCase().contains("chunked")) {
+                    chunked = true;
+                } else if ("connection".equals(k) && v.toLowerCase().contains("close")) {
+                    closeAfter = true;
+                }
+            }
+            if (code != 200 || chunked || len < 0) {
+                close();
+                throw new java.io.IOException("bad response " + code);
+            }
+            byte[] body = new byte[len];
+            readFully(in, body, len);
+            if (closeAfter) close();
+            return body;
+        }
+    }
+
     private void loadThumbsFor(final List<VideoItem> list) {
         final File localDir = rankThumbDir(rankWindow);
         final java.util.concurrent.atomic.AtomicInteger idx =
                 new java.util.concurrent.atomic.AtomicInteger(0);
-        for (int w = 0; w < 8; w++) {
+        for (int w = 0; w < 3; w++) {
             new Thread(new Runnable() {
                 public void run() {
+                    ThumbConn conn = new ThumbConn();
                     while (true) {
                         int i = idx.getAndIncrement();
-                        if (i >= list.size()) return;
+                        if (i >= list.size()) break;
                         final VideoItem it = list.get(i);
                         if (it.thumb == null || searchThumbs.containsKey(it.id)) continue;
+                        Bitmap bm = null;
                         try {
-                            Bitmap bm = null;
                             if (it.id != null) {
                                 File f = new File(localDir, it.id + ".jpg");
                                 if (f.exists()) bm = BitmapFactory.decodeFile(f.getAbsolutePath());
                             }
-                            if (bm == null) bm = fetchBitmap(it.thumb);
-                            if (bm == null) continue;
-                            synchronized (searchThumbs) { searchThumbs.put(it.id, bm); }
-                            ui.post(new Runnable() {
-                                public void run() { rankAdapter.notifyDataSetChanged(); }
-                            });
-                        } catch (Throwable e) { }
+                            if (bm == null) {
+                                java.net.URL u = new java.net.URL(it.thumb);
+                                String host = u.getHost();
+                                String path = u.getFile();
+                                for (int attempt = 0; attempt < 2 && bm == null; attempt++) {
+                                    try {
+                                        if (!conn.connect(host)) throw new java.io.IOException("connect fail");
+                                        byte[] data = conn.get(path);
+                                        bm = BitmapFactory.decodeByteArray(data, 0, data.length);
+                                    } catch (Throwable e) {
+                                        conn.close();
+                                    }
+                                }
+                                if (bm == null) bm = fetchBitmap(it.thumb);
+                            }
+                        } catch (Throwable e) {
+                            conn.close();
+                        }
+                        if (bm == null) continue;
+                        synchronized (searchThumbs) { searchThumbs.put(it.id, bm); }
+                        ui.post(new Runnable() {
+                            public void run() { rankAdapter.notifyDataSetChanged(); }
+                        });
                     }
+                    conn.close();
                 }
             }).start();
         }
