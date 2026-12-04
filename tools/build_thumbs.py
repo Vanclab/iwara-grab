@@ -58,6 +58,7 @@ def build(src, dst):
 
 
 def main():
+    os.makedirs("data", exist_ok=True)
     rc = 0
     for src, dst in JOBS:
         rc |= build(src, dst)

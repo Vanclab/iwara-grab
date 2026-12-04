@@ -3,7 +3,7 @@
 
 两个文件来自同一次抓取（20 页），只是截取不同深度，Actions 每 3 小时跑一次。
 """
-import json, sys, time, urllib.request
+import json, os, sys, time, urllib.request
 
 UA = ("Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
@@ -30,6 +30,7 @@ def fetch(url):
 
 
 def main():
+    os.makedirs("data", exist_ok=True)
     items, seen = [], set()
     for p in range(PAGES):
         d = fetch("https://api.iwara.tv/videos?sort=trending&page=%d&limit=%d" % (p, LIMIT))
