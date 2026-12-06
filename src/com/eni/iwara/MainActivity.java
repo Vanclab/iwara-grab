@@ -162,7 +162,7 @@ public class MainActivity extends Activity {
 
     private LinearLayout accountBox;
     private AccountProvider account;
-    private int cBg() { return dark ? 0xFF121212 : 0xFFF7F5F2; }
+    int cBg() { return dark ? 0xFF121212 : 0xFFF7F5F2; }
     int cCard() { return dark ? 0xFF1E1E1E : 0xFFFFFFFF; }
     int cText() { return dark ? 0xFFEDEDED : 0xFF1F1D1B; }
     int cText2() { return dark ? 0xFFCFCFCF : 0xFF3B3733; }
