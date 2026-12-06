@@ -263,6 +263,16 @@ class AccountProviderImpl implements AccountProvider {
         wrap.addView(wv, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        final TextView netLog = new TextView(a);
+        netLog.setTextSize(9);
+        netLog.setTextColor(0xFF444444);
+        netLog.setBackgroundColor(0xFFFFFFFF);
+        netLog.setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4));
+        netLog.setMaxLines(8);
+        netLog.setText("（网络记录会显示在这里）");
+        wrap.addView(netLog, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, a.dp(110)));
+
         final boolean[] done = new boolean[] { false };
         final boolean[] exchanging = new boolean[] { false };
         lastToken = null;
@@ -293,6 +303,35 @@ class AccountProviderImpl implements AccountProvider {
                             }
                         } catch (Throwable e) {
                             bar.setText("请在网页里手动登录，登录后会自动返回");
+                        }
+                    }
+                });
+            }
+
+            private final StringBuilder net = new StringBuilder();
+
+            @android.webkit.JavascriptInterface
+            public void onNet(final String line) {
+                a.ui.post(new Runnable() {
+                    public void run() {
+                        try {
+                            JSONObject o = new JSONObject(line);
+                            String u = o.optString("u", "");
+                            int q = u.indexOf("api.iwara.tv");
+                            if (q >= 0) u = u.substring(q);
+                            net.append(o.optInt("s", 0)).append(' ').append(u).append('\n');
+                            if (o.optString("a", "").length() > 0) {
+                                net.append("  auth=").append(o.optString("a")).append('\n');
+                            }
+                            String b = o.optString("b", "");
+                            if (b.length() > 0) {
+                                net.append("  body=").append(b.replace("\n", " ")).append('\n');
+                            }
+                            if (net.length() > 3000) net.delete(0, net.length() - 2000);
+                            netLog.setText(net.toString());
+                        } catch (Throwable e) {
+                            net.append(line).append('\n');
+                            netLog.setText(net.toString());
                         }
                     }
                 });
@@ -347,6 +386,20 @@ class AccountProviderImpl implements AccountProvider {
 
         wv.addJavascriptInterface(new Bridge(), "ENI");
 
+        final String jsHook =
+                "(function(){if(window.__eniNet)return;window.__eniNet=1;" +
+                "var of=window.fetch;window.fetch=function(input,init){" +
+                "var url=(typeof input==='string')?input:((input&&input.url)||'');var auth='';" +
+                "try{var h=init&&init.headers;if(h){if(h.get){auth=h.get('Authorization')||'';}else{auth=h.Authorization||h.authorization||'';}}}catch(e){}" +
+                "var p=of.apply(this,arguments);" +
+                "try{if(url.indexOf('api.iwara.tv')>=0){p.then(function(r){try{var c=r.clone();c.text().then(function(t){ENI.onNet(JSON.stringify({u:url,s:r.status,a:String(auth).slice(0,25),b:String(t).slice(0,240)}));}).catch(function(){});}catch(e){}}).catch(function(){});}}catch(e){}" +
+                "return p;};" +
+                "var ox=XMLHttpRequest.prototype.open,os=XMLHttpRequest.prototype.send;" +
+                "XMLHttpRequest.prototype.open=function(m,u){this.__eniU=u;return ox.apply(this,arguments);};" +
+                "XMLHttpRequest.prototype.send=function(){var x=this;try{x.addEventListener('load',function(){" +
+                "if(x.__eniU&&String(x.__eniU).indexOf('api.iwara.tv')>=0){" +
+                "ENI.onNet(JSON.stringify({u:String(x.__eniU),s:x.status,a:'',b:String(x.responseText||'').slice(0,240)}));}});}catch(e){}return os.apply(this,arguments);};})();";
+
         final String jsDeep =
                 "(function(){var o={token:null,ls:{},ck:document.cookie,idb:{}};" +
                 "try{o.token=localStorage.getItem('token');}catch(e){}" +
@@ -377,6 +430,11 @@ class AccountProviderImpl implements AccountProvider {
                 "ENI.onStore(JSON.stringify(o));})();";
 
         wv.setWebViewClient(new android.webkit.WebViewClient() {
+            public void onPageStarted(android.webkit.WebView view, String url, android.graphics.Bitmap fav) {
+                super.onPageStarted(view, url, fav);
+                try { view.evaluateJavascript(jsHook, null); } catch (Throwable e) { }
+            }
+
             public void onPageFinished(android.webkit.WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (done[0]) return;
