@@ -190,6 +190,51 @@ class AccountProviderImpl implements AccountProvider {
         });
     }
 
+    private LoginProxy webProxy;
+    private int webProxyPort;
+    private boolean webProxyOn;
+
+    /** 起本地代理并让 WebView 走它，这样 *.iwara.tv 不用系统 DNS 也能打开 */
+    private boolean setupWebProxy() {
+        try {
+            if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.PROXY_OVERRIDE)) {
+                return false;
+            }
+            if (webProxy == null) {
+                webProxy = new LoginProxy(MainActivity.CF_IPS);
+                webProxyPort = webProxy.start();
+            }
+            androidx.webkit.ProxyConfig cfg = new androidx.webkit.ProxyConfig.Builder()
+                    .addProxyRule("127.0.0.1:" + webProxyPort)
+                    .build();
+            androidx.webkit.ProxyController.getInstance().setProxyOverride(
+                    cfg, new java.util.concurrent.Executor() {
+                        public void execute(Runnable r) { r.run(); }
+                    }, new Runnable() { public void run() { } });
+            webProxyOn = true;
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private void teardownWebProxy() {
+        try {
+            if (webProxyOn) {
+                androidx.webkit.ProxyController.getInstance().clearProxyOverride(
+                        new java.util.concurrent.Executor() {
+                            public void execute(Runnable r) { r.run(); }
+                        }, new Runnable() { public void run() { } });
+            }
+        } catch (Throwable e) { }
+        webProxyOn = false;
+        if (webProxy != null) {
+            try { webProxy.stop(); } catch (Throwable e) { }
+            webProxy = null;
+        }
+    }
+
     /** 用 WebView 打开 iwara 登录页：能过 Cloudflare 验证码，登录后从页面里取回 token */
     private void openWebLogin(final String email, final String pw) {
         final android.app.Dialog dlg = new android.app.Dialog(a);
@@ -298,6 +343,7 @@ class AccountProviderImpl implements AccountProvider {
         dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
             public void onDismiss(DialogInterface d) {
                 try { wv.destroy(); } catch (Throwable e) { }
+                teardownWebProxy();
             }
         });
         dlg.show();
@@ -305,6 +351,10 @@ class AccountProviderImpl implements AccountProvider {
         if (win != null) {
             win.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+        }
+        boolean proxied = setupWebProxy();
+        if (!proxied) {
+            a.toast("当前 WebView 不支持内置代理，需要开梯子才能打开网页登录");
         }
         wv.loadUrl("https://www.iwara.tv/login");
     }

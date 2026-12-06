@@ -21,12 +21,12 @@ echo "[2/6] aapt2 link"
 "$BT/aapt2" link -o "$OUT/base.apk" -I "$AJ" \
   --manifest AndroidManifest.xml \
   --min-sdk-version 23 --target-sdk-version 29 \
-  --version-code 226 --version-name 6.24.0-login \
+  --version-code 227 --version-name 6.24.1-login \
   "$OUT/compiled/res.zip"
 echo "[3/6] javac"
-javac --release 8 -nowarn -cp "$AJ" -d "$OUT/classes" $(find src -name '*.java') 2>&1 | grep -v "^Note:" || true
+javac --release 8 -nowarn -cp "$AJ:libs/androidx-webkit.jar" -d "$OUT/classes" $(find src -name '*.java') 2>&1 | grep -v "^Note:" || true
 echo "[4/6] dx"
-"$BT/dx" --dex --min-sdk-version=23 --output="$OUT/classes.dex" "$OUT/classes"
+"$BT/dx" --dex --min-sdk-version=23 --output="$OUT/classes.dex" "$OUT/classes" libs/androidx-webkit.jar
 echo "[5/6] 打包"
 python3 - "$OUT" <<'PY'
 import zipfile, sys, os, shutil

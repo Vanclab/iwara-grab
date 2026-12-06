@@ -106,7 +106,7 @@ public class MainActivity extends Activity {
     };
     // Cloudflare 除了 443，还接受这些 HTTPS 端口
     private static final int[] PORTS = { 443, 2053, 8443 };
-    private static volatile String[] CF_IPS = BUILTIN_IPS;
+    static volatile String[] CF_IPS = BUILTIN_IPS;
     private static volatile String dnsSource = "内置";
     private static volatile long lastResolveAt = 0;
     /** 上次连通的节点，按域名分开记录（曾经把 GitHub 的 IP 当成 Iwara 节点用） */
