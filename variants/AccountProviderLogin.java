@@ -436,36 +436,43 @@ class AccountProviderImpl implements AccountProvider {
                 authAccess = null;
                 String acc = refreshAuth();
                 if (acc == null) {
+                    // 有的 token 本身就是 access token，直接试
                     authAccess = token;
-                    try {
-                        String me = a.apiJson("GET", "/user", null);
-                        JSONObject u = new JSONObject(me).optJSONObject("user");
-                        if (u == null || u.optString("id", "").length() == 0) {
-                            authRefresh = null;
-                            authAccess = null;
-                            fail(dlg, "网页登录没取到账号，请再试一次");
-                            return;
-                        }
-                        meId = u.optString("id");
-                        meName = u.optString("name", "");
-                        meRole = u.optString("role", "");
-                        a.prefs.edit().putString("auth_access", token).putString("me_id", meId)
-                                .putString("me_name", meName).putString("me_role", meRole).apply();
-                    } catch (Throwable e) {
-                        authRefresh = null;
-                        authAccess = null;
-                        String msg = String.valueOf(e.getMessage());
-                        if (msg == null || "null".equals(msg)) msg = e.getClass().getSimpleName();
-                        fail(dlg, msg);
-                        return;
-                    }
                 }
+                JSONObject u = null;
+                String err = null;
+                try {
+                    String me = a.apiJson("GET", "/user", null);
+                    u = new JSONObject(me).optJSONObject("user");
+                } catch (Throwable e) {
+                    String msg = String.valueOf(e.getMessage());
+                    err = (msg == null || "null".equals(msg)) ? e.getClass().getSimpleName() : msg;
+                }
+                String id = u == null ? "" : u.optString("id", "");
+                if (id.length() == 0) {
+                    authRefresh = null;
+                    authAccess = null;
+                    String info = "token " + token.length() + " 位，前缀 "
+                            + token.substring(0, Math.min(10, token.length()));
+                    fail(dlg, (err == null ? "没取到账号信息" : err) + "\n" + info);
+                    return;
+                }
+                meId = id;
+                meName = u.optString("name", "");
+                meRole = u.optString("role", "");
+                final String access = authAccess;
+                a.prefs.edit()
+                        .putString("auth_refresh", token)
+                        .putString("auth_access", access)
+                        .putString("me_id", meId)
+                        .putString("me_name", meName)
+                        .putString("me_role", meRole)
+                        .apply();
                 a.ui.post(new Runnable() {
                     public void run() {
                         try { dlg.dismiss(); } catch (Throwable e) { }
-                        fetchMe();
                         a.refreshAccount();
-                        a.toast("登录成功");
+                        a.toast("登录成功：" + meName);
                     }
                 });
             }
@@ -476,7 +483,11 @@ class AccountProviderImpl implements AccountProvider {
         a.ui.post(new Runnable() {
             public void run() {
                 try { dlg.dismiss(); } catch (Throwable e) { }
-                a.toast("网页登录失败：" + msg);
+                new android.app.AlertDialog.Builder(a)
+                        .setTitle("网页登录失败")
+                        .setMessage(msg)
+                        .setPositiveButton("知道了", null)
+                        .show();
             }
         });
     }
