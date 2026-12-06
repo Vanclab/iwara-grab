@@ -264,6 +264,8 @@ class AccountProviderImpl implements AccountProvider {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         final boolean[] done = new boolean[] { false };
+        final boolean[] exchanging = new boolean[] { false };
+        lastToken = null;
         final boolean[] apiTried = new boolean[] { false };
 
         class Bridge {
@@ -277,8 +279,12 @@ class AccountProviderImpl implements AccountProvider {
                             String tok = j.optString("token", "");
                             if (tok.length() == 0) tok = j.optString("accessToken", "");
                             if (tok.length() > 0) {
-                                done[0] = true;
-                                finishWebLogin(tok, dlg);
+                                if (!exchanging[0]) {
+                                    exchanging[0] = true;
+                                    lastToken = tok;
+                                    bar.setText("正在换取登录令牌…");
+                                    exchangeInWeb(wv, tok);
+                                }
                             } else if (status == 429 || status == 403) {
                                 bar.setText("接口仍被限制（" + status + "），请直接在这个网页里手动登录");
                             } else {
@@ -287,6 +293,24 @@ class AccountProviderImpl implements AccountProvider {
                             }
                         } catch (Throwable e) {
                             bar.setText("请在网页里手动登录，登录后会自动返回");
+                        }
+                    }
+                });
+            }
+
+            @android.webkit.JavascriptInterface
+            public void onExchange(final int status, final String access, final String userJson) {
+                a.ui.post(new Runnable() {
+                    public void run() {
+                        if (done[0]) return;
+                        if (status == 200 && access != null && access.length() > 0) {
+                            done[0] = true;
+                            applyWebSession(access, userJson, dlg);
+                        } else {
+                            // 网页里也换不到，退回原生再试一次
+                            exchanging[0] = false;
+                            bar.setText("网页内换取失败（" + status + "），改用接口直连重试…");
+                            nativeExchange(lastToken, dlg);
                         }
                     }
                 });
@@ -307,8 +331,12 @@ class AccountProviderImpl implements AccountProvider {
                             tok = findJwt(json);
                         }
                         if (tok != null) {
-                            done[0] = true;
-                            finishWebLogin(tok, dlg);
+                            if (!exchanging[0]) {
+                                exchanging[0] = true;
+                                lastToken = tok;
+                                bar.setText("正在换取登录令牌…");
+                                exchangeInWeb(wv, tok);
+                            }
                         } else {
                             bar.setText("已登录但还没拿到令牌，请稍等或重新打开此页面");
                         }
@@ -447,7 +475,84 @@ class AccountProviderImpl implements AccountProvider {
         return null;
     }
 
+    private volatile String lastToken;
+
+    /** 在网页里用 fetch 换 accessToken（带 Cloudflare cookie，成功率高） */
+    private void exchangeInWeb(final android.webkit.WebView wv, final String token) {
+        String js = "(function(tok){" +
+                "fetch('https://api.iwara.tv/user/token',{method:'POST',credentials:'include'," +
+                "headers:{'Content-Type':'application/json','Authorization':'Bearer '+tok},body:'{}'})" +
+                ".then(function(r){return r.text().then(function(t){return {s:r.status,b:t};});})" +
+                ".then(function(x){if(x.s!==200||!x.b){ENI.onExchange(x.s,'','');return;}" +
+                "var at='';try{at=JSON.parse(x.b).accessToken||'';}catch(e){}" +
+                "if(!at){ENI.onExchange(x.s,'','');return;}" +
+                "fetch('https://api.iwara.tv/user',{credentials:'include',headers:{'Authorization':'Bearer '+at}})" +
+                ".then(function(r2){return r2.text().then(function(t2){ENI.onExchange(200,at,t2);});})" +
+                ".catch(function(e){ENI.onExchange(200,at,'');});})" +
+                ".catch(function(e){ENI.onExchange(0,'','');});})(tok);";
+        js = js.replace("tok);", JSONObject.quote(token) + ");");
+        try { wv.evaluateJavascript(js, null); } catch (Throwable e) { }
+    }
+
+    /** 网页里拿到 accessToken 后落库 */
+    private void applyWebSession(final String access, final String userJson, final android.app.Dialog dlg) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    JSONObject u = null;
+                    if (userJson != null && userJson.length() > 0) {
+                        u = new JSONObject(userJson).optJSONObject("user");
+                    }
+                    if (u == null || u.optString("id", "").length() == 0) {
+                        authAccess = access;
+                        String me = a.apiJsonRaw("GET", "/user", authHeader(access), null);
+                        u = new JSONObject(me).optJSONObject("user");
+                    }
+                    String id = u == null ? "" : u.optString("id", "");
+                    if (id.length() == 0) {
+                        fail(dlg, "网页登录换到令牌但取不到账号");
+                        return;
+                    }
+                    meId = id;
+                    meName = u.optString("name", "");
+                    meRole = u.optString("role", "");
+                    authAccess = access;
+                    a.prefs.edit()
+                            .putString("auth_refresh", lastToken)
+                            .putString("auth_access", access)
+                            .putString("me_id", meId)
+                            .putString("me_name", meName)
+                            .putString("me_role", meRole)
+                            .apply();
+                    a.ui.post(new Runnable() {
+                        public void run() {
+                            try { dlg.dismiss(); } catch (Throwable e) { }
+                            a.refreshAccount();
+                            a.toast("登录成功：" + meName);
+                        }
+                    });
+                } catch (Throwable e) {
+                    String msg = String.valueOf(e.getMessage());
+                    if (msg == null || "null".equals(msg)) msg = e.getClass().getSimpleName();
+                    fail(dlg, msg);
+                }
+            }
+        }).start();
+    }
+
+    private java.util.Map<String, String> authHeader(String access) {
+        java.util.Map<String, String> h = new java.util.HashMap<String, String>();
+        h.put("Authorization", "Bearer " + access);
+        return h;
+    }
+
+    /** 原生直连换 token（网页内换取失败时的兜底） */
+    private void nativeExchange(final String token, final android.app.Dialog dlg) {
+        finishWebLogin(token, dlg);
+    }
+
     private void finishWebLogin(final String token, final android.app.Dialog dlg) {
+        lastToken = token;
         // 网络请求必须在后台线程
         new Thread(new Runnable() {
             public void run() {
