@@ -378,6 +378,25 @@ class AccountProviderImpl implements AccountProvider {
             }
         });
         btnRow.addView(fetch, new LinearLayout.LayoutParams(0, a.dp(42), 1f));
+        Button relogin = new Button(a);
+        a.styleFlat(relogin, "清除并重登", 13);
+        relogin.setTextColor(a.cAccent());
+        relogin.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                try {
+                    android.webkit.CookieManager.getInstance().removeAllCookies(null);
+                    android.webkit.CookieManager.getInstance().flush();
+                    android.webkit.WebStorage.getInstance().deleteAllData();
+                    wv.clearCache(true);
+                    wv.clearHistory();
+                    wv.loadUrl("https://www.iwara.tv/login");
+                    bar.setText("已清除网页登录状态，请重新登录");
+                } catch (Throwable e) {
+                    bar.setText("清除失败：" + e);
+                }
+            }
+        });
+        btnRow.addView(relogin, new LinearLayout.LayoutParams(0, a.dp(42), 1f));
         Button cancel = new Button(a);
         a.styleFlat(cancel, "取消", 13);
         cancel.setOnClickListener(new View.OnClickListener() {
@@ -453,7 +472,8 @@ class AccountProviderImpl implements AccountProvider {
                     authRefresh = null;
                     authAccess = null;
                     String info = "token " + token.length() + " 位，前缀 "
-                            + token.substring(0, Math.min(10, token.length()));
+                            + token.substring(0, Math.min(10, token.length()))
+                            + "\n" + jwtInfo(token);
                     fail(dlg, (err == null ? "没取到账号信息" : err) + "\n" + info);
                     return;
                 }
@@ -477,6 +497,33 @@ class AccountProviderImpl implements AccountProvider {
                 });
             }
         }).start();
+    }
+
+    /** 解析 JWT 的 exp/iat，用来判断令牌是不是过期了 */
+    private String jwtInfo(String token) {
+        try {
+            String[] parts = token.split("\\.");
+            if (parts.length != 3) return "不是 JWT 格式";
+            String payload = parts[1];
+            int pad = (4 - payload.length() % 4) % 4;
+            for (int i = 0; i < pad; i++) payload += "=";
+            byte[] raw = android.util.Base64.decode(payload, android.util.Base64.URL_SAFE);
+            JSONObject j = new JSONObject(new String(raw, "UTF-8"));
+            StringBuilder sb = new StringBuilder("JWT：");
+            if (j.has("exp")) {
+                long exp = j.optLong("exp", 0) * 1000L;
+                long now = System.currentTimeMillis();
+                sb.append("过期时间 ").append(new java.text.SimpleDateFormat("MM-dd HH:mm")
+                        .format(new java.util.Date(exp)));
+                sb.append(exp < now ? "（已过期）" : "（未过期）");
+            } else {
+                sb.append("无 exp 字段");
+            }
+            if (j.has("typ")) sb.append("，typ=").append(j.optString("typ"));
+            return sb.toString();
+        } catch (Throwable e) {
+            return "JWT 解析失败";
+        }
     }
 
     private void fail(final android.app.Dialog dlg, final String msg) {
