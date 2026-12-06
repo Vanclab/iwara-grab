@@ -294,10 +294,20 @@ class AccountProviderImpl implements AccountProvider {
                 a.ui.post(new Runnable() {
                     public void run() {
                         if (done[0]) return;
-                        String tok = findJwt(json);
+                        String tok = null;
+                        try {
+                            JSONObject o = new JSONObject(json);
+                            String t = o.optString("token", "");
+                            if (t.length() > 8 && !"null".equals(t)) tok = t;
+                            if (tok == null) tok = findJwt(json);
+                        } catch (Throwable e) {
+                            tok = findJwt(json);
+                        }
                         if (tok != null) {
                             done[0] = true;
                             finishWebLogin(tok, dlg);
+                        } else {
+                            bar.setText("已登录但还没拿到令牌，请稍等或重新打开此页面");
                         }
                     }
                 });
@@ -315,8 +325,10 @@ class AccountProviderImpl implements AccountProvider {
                 ".catch(function(e){ENI.onResult(0,String(e));});})();";
 
         final String jsStore =
-                "(function(){var o={ls:{},ck:document.cookie};" +
-                "try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o.ls[k]=localStorage.getItem(k);}}catch(e){}" +
+                "(function(){var o={token:null,ls:{},ck:document.cookie};" +
+                "try{o.token=localStorage.getItem('token');" +
+                "for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);" +
+                "o.ls[k]=String(localStorage.getItem(k)).slice(0,200);}}catch(e){}" +
                 "ENI.onStore(JSON.stringify(o));})();";
 
         wv.setWebViewClient(new android.webkit.WebViewClient() {
@@ -339,9 +351,19 @@ class AccountProviderImpl implements AccountProvider {
         });
         wrap.addView(cancel);
 
+        // 定时检查 localStorage 里的 token（SPA 登录后不一定跳转页面，靠这个兜底）
+        final android.os.Handler poll = new android.os.Handler(android.os.Looper.getMainLooper());
+        final Runnable check = new Runnable() {
+            public void run() {
+                if (done[0]) return;
+                try { wv.evaluateJavascript(jsStore, null); } catch (Throwable e) { }
+                poll.postDelayed(this, 1500);
+            }
+        };
         dlg.setContentView(wrap);
         dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
             public void onDismiss(DialogInterface d) {
+                try { poll.removeCallbacksAndMessages(null); } catch (Throwable e) { }
                 try { wv.destroy(); } catch (Throwable e) { }
                 teardownWebProxy();
             }
@@ -357,6 +379,7 @@ class AccountProviderImpl implements AccountProvider {
             a.toast("当前 WebView 不支持内置代理，需要开梯子才能打开网页登录");
         }
         wv.loadUrl("https://www.iwara.tv/login");
+        poll.postDelayed(check, 2000);
     }
 
     /** 从 localStorage/cookie 的 JSON 里找出 JWT */
