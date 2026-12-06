@@ -48,9 +48,12 @@ class AccountProviderImpl implements AccountProvider {
         if (authRefresh == null || authRefresh.length() == 0) return null;
         String old = authAccess;
         try {
-            authAccess = authRefresh;
-            String r = a.apiJson("POST", "/user/token", "{}");
-            String acc = new JSONObject(r).optString("accessToken", "");
+            java.util.Map<String, String> h = new java.util.HashMap<String, String>();
+            h.put("Authorization", "Bearer " + authRefresh);
+            String r = a.apiJsonRaw("POST", "/user/token", h, "{}");
+            JSONObject j = new JSONObject(r);
+            String acc = j.optString("accessToken", "");
+            if (acc.length() == 0) acc = j.optString("token", "");
             if (acc.length() == 0) {
                 authAccess = old;
                 return null;
@@ -427,6 +430,7 @@ class AccountProviderImpl implements AccountProvider {
 
     private void finishWebLogin(String token, final android.app.Dialog dlg) {
         authRefresh = token;
+        authAccess = null;
         String acc = refreshAuth();
         if (acc == null) {
             authAccess = token;
@@ -447,7 +451,9 @@ class AccountProviderImpl implements AccountProvider {
             } catch (Throwable e) {
                 authRefresh = null;
                 authAccess = null;
-                a.toast("网页登录失败：" + String.valueOf(e.getMessage()));
+                String msg = String.valueOf(e.getMessage());
+                if (msg == null || "null".equals(msg)) msg = e.getClass().getSimpleName();
+                a.toast("网页登录失败：" + msg);
                 return;
             }
         }

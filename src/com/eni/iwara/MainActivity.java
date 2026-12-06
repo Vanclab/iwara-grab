@@ -2549,6 +2549,40 @@ public class MainActivity extends Activity {
     }
 
 
+    /** 带自定义请求头、且不做自动刷新的一次性请求（用于换取 token，避免递归） */
+    String apiJsonRaw(String method, String path, Map<String, String> extra, String json)
+            throws Exception {
+        Map<String, String> h = new HashMap<String, String>();
+        h.put("Accept", "application/json, text/plain, */*");
+        h.put("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+        h.put("Origin", "https://www.iwara.tv");
+        h.put("Referer", "https://www.iwara.tv/");
+        if (json != null) h.put("Content-Type", "application/json");
+        if (extra != null) h.putAll(extra);
+        String url = "https://api.iwara.tv" + path;
+        Http r;
+        try {
+            r = open(method, url, h, json);
+        } catch (Exception e) {
+            return httpViaSystem(method, url, h, json);
+        }
+        try {
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = r.body.read(buf)) > 0) bo.write(buf, 0, n);
+            String out = new String(bo.toByteArray(), "UTF-8");
+            if (r.code >= 400) {
+                String m = "HTTP " + r.code;
+                try { m = new JSONObject(out).optString("message", m); } catch (Throwable e) { }
+                throw new Exception(m);
+            }
+            return out;
+        } finally {
+            r.close();
+        }
+    }
+
     String apiJson(String method, String path, String json) throws Exception {
         Map<String, String> h = new HashMap<String, String>();
         h.put("Accept", "application/json, text/plain, */*");
@@ -2561,7 +2595,7 @@ public class MainActivity extends Activity {
         if (json != null) h.put("Content-Type", "application/json");
         if (account != null) account.authHeaders(h);
         String url = "https://api.iwara.tv" + path;
-        boolean refreshed = false;
+        boolean refreshed = REFRESHING.get() != null;
         while (true) {
             Http r = null;
             Exception firstErr = null;
@@ -2576,10 +2610,12 @@ public class MainActivity extends Activity {
                     return httpViaSystem(method, url, h, json);
                 } catch (Exception e2) {
                     if (!refreshed && isAuthErr(e2)
-                            && account != null && account.logged() && account.refreshAuth() != null) {
+                            && account != null && account.logged()) {
                         refreshed = true;
-                        account.authHeaders(h);
-                        continue;
+                        if (doRefreshToken() != null) {
+                            account.authHeaders(h);
+                            continue;
+                        }
                     }
                     throw firstErr != null ? firstErr : e2;
                 }
@@ -2595,10 +2631,14 @@ public class MainActivity extends Activity {
                     String m = "HTTP " + r.code;
                     try { m = new JSONObject(out).optString("message", m); } catch (Throwable e) { }
                     if (r.code == 401 && !refreshed
-                            && account != null && account.logged() && account.refreshAuth() != null) {
+                            && account != null && account.logged()) {
                         refreshed = true;
-                        account.authHeaders(h);
-                        retry = true;
+                        if (doRefreshToken() != null) {
+                            account.authHeaders(h);
+                            retry = true;
+                        } else {
+                            throw new Exception(m);
+                        }
                     } else {
                         throw new Exception(m);
                     }
@@ -2607,6 +2647,19 @@ public class MainActivity extends Activity {
             } finally {
                 r.close();
             }
+        }
+    }
+
+    /** 防止 refreshAuth 自身触发 401 自动刷新造成无限递归 */
+    private static final ThreadLocal<Boolean> REFRESHING = new ThreadLocal<Boolean>();
+
+    private String doRefreshToken() {
+        if (REFRESHING.get() != null) return null;
+        REFRESHING.set(Boolean.TRUE);
+        try {
+            return account == null ? null : account.refreshAuth();
+        } finally {
+            REFRESHING.remove();
         }
     }
 
