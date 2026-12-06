@@ -2561,36 +2561,60 @@ public class MainActivity extends Activity {
         if (json != null) h.put("Content-Type", "application/json");
         if (account != null) account.authHeaders(h);
         String url = "https://api.iwara.tv" + path;
-        Http r = null;
-        Exception firstErr = null;
-        try {
-            r = open(method, url, h, json);
-        } catch (Exception e) {
-            // 直连 Cloudflare IP 失败时，退回系统网络栈（部分 Wi-Fi 只放行域名）
-            firstErr = e;
-        }
-        if (r == null) {
+        boolean refreshed = false;
+        while (true) {
+            Http r = null;
+            Exception firstErr = null;
             try {
-                return httpViaSystem(method, url, h, json);
-            } catch (Exception e2) {
-                throw firstErr != null ? firstErr : e2;
+                r = open(method, url, h, json);
+            } catch (Exception e) {
+                // 直连 Cloudflare IP 失败时，退回系统网络栈（部分 Wi-Fi 只放行域名）
+                firstErr = e;
+            }
+            if (r == null) {
+                try {
+                    return httpViaSystem(method, url, h, json);
+                } catch (Exception e2) {
+                    if (!refreshed && isAuthErr(e2)
+                            && account != null && account.logged() && account.refreshAuth() != null) {
+                        refreshed = true;
+                        account.authHeaders(h);
+                        continue;
+                    }
+                    throw firstErr != null ? firstErr : e2;
+                }
+            }
+            boolean retry = false;
+            try {
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = r.body.read(buf)) > 0) bo.write(buf, 0, n);
+                String out = new String(bo.toByteArray(), "UTF-8");
+                if (r.code >= 400) {
+                    String m = "HTTP " + r.code;
+                    try { m = new JSONObject(out).optString("message", m); } catch (Throwable e) { }
+                    if (r.code == 401 && !refreshed
+                            && account != null && account.logged() && account.refreshAuth() != null) {
+                        refreshed = true;
+                        account.authHeaders(h);
+                        retry = true;
+                    } else {
+                        throw new Exception(m);
+                    }
+                }
+                if (!retry) return out;
+            } finally {
+                r.close();
             }
         }
-        try {
-            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = r.body.read(buf)) > 0) bo.write(buf, 0, n);
-            String out = new String(bo.toByteArray(), "UTF-8");
-            if (r.code >= 400) {
-                String m = "HTTP " + r.code;
-                try { m = new JSONObject(out).optString("message", m); } catch (Throwable e) { }
-                throw new Exception(m);
-            }
-            return out;
-        } finally {
-            r.close();
-        }
+    }
+
+    private static boolean isAuthErr(Throwable e) {
+        String m = String.valueOf(e.getMessage());
+        if (m == null) return false;
+        m = m.toLowerCase();
+        return m.contains("401") || m.contains("unauthorized") || m.contains("forbidden");
     }
 
     /** 用系统网络栈发一次请求（域名解析 + 系统 TLS），仅用于 JSON 接口这种小响应 */
@@ -3374,7 +3398,14 @@ public class MainActivity extends Activity {
                                     break;
                                 }
                             }
-                            if (pick == null || u == null) throw new Exception("视频源连不上，稍后再试");
+                            if (pick == null || u == null) {
+                                if (v.optString("fileUrl", "").length() == 0) {
+                                    if (account == null || !account.logged())
+                                        throw new Exception("私人视频需要登录后观看");
+                                    throw new Exception("取不到播放地址，登录可能已失效，去「我的」重新登录");
+                                }
+                                throw new Exception("视频源连不上，稍后再试");
+                            }
                             final String q = pick[1];
                             final String streamUrl = u;
                             local[0] = streamUrl;
@@ -6720,6 +6751,14 @@ public class MainActivity extends Activity {
         if (v.has("message") && v.optString("message").length() > 0) {
             throw new Exception("Iwara 说：" + v.optString("message"));
         }
+        // 私人/好友可见视频：未授权时不返回 fileUrl，多半是 access token 过期
+        if (v.optString("fileUrl", "").length() == 0
+                && account != null && account.logged()) {
+            if (account.refreshAuth() != null) {
+                JSONObject v2 = new JSONObject(apiJson("GET", "/video/" + id, null));
+                if (v2.optString("fileUrl", "").length() > 0) return v2;
+            }
+        }
         return v;
     }
 
@@ -6748,6 +6787,7 @@ public class MainActivity extends Activity {
 
         Map<String, String> h = new HashMap<String, String>();
         h.put("X-Version", sha1(uuid + "_" + expires + "_" + SALT));
+        if (account != null) account.authHeaders(h);
         JSONArray arr = new JSONArray(httpText(fileUrl, h));
 
         int want = rankOf(mode);
@@ -8162,7 +8202,13 @@ public class MainActivity extends Activity {
         refreshJobs();
         String[] pick = pickDownload(v, dlQ);
         if (pick == null) {
-            setStatus("没解析到可下载格式");
+            if (v.optString("fileUrl", "").length() == 0) {
+                setStatus(account != null && account.logged()
+                        ? "私人视频取不到下载地址，登录可能已失效"
+                        : "私人视频需要登录后才能下载");
+            } else {
+                setStatus("没解析到可下载格式");
+            }
             finishJob(id);
             return;
         }

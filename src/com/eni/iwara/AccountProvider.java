@@ -20,6 +20,9 @@ interface AccountProvider {
     /** 给 api 请求补鉴权头（无登录版什么都不加） */
     void authHeaders(Map<String, String> h);
 
+    /** 用 refresh token 换新的 access token；失败返回 null（无登录版恒为 null） */
+    String refreshAuth();
+
     /** 构建“我的”页内容 */
     void buildAccountPage(LinearLayout box);
 

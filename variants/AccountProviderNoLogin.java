@@ -17,6 +17,8 @@ class AccountProviderImpl implements AccountProvider {
 
     public void authHeaders(Map<String, String> h) { }
 
+    public String refreshAuth() { return null; }
+
     public void buildAccountPage(LinearLayout box) {
         TextView hint = new TextView(a);
         hint.setText("收藏和关注只保存在这台手机上，换设备或重装 App 后不会保留。\n"

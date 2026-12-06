@@ -43,6 +43,27 @@ class AccountProviderImpl implements AccountProvider {
         if (logged()) h.put("Authorization", "Bearer " + authAccess);
     }
 
+    /** access token 会过期（私人视频就是靠它拿 fileUrl），过期后用 refresh token 换新的 */
+    public String refreshAuth() {
+        if (authRefresh == null || authRefresh.length() == 0) return null;
+        String old = authAccess;
+        try {
+            authAccess = authRefresh;
+            String r = a.apiJson("POST", "/user/token", "{}");
+            String acc = new JSONObject(r).optString("accessToken", "");
+            if (acc.length() == 0) {
+                authAccess = old;
+                return null;
+            }
+            authAccess = acc;
+            a.prefs.edit().putString("auth_access", acc).apply();
+            return acc;
+        } catch (Throwable e) {
+            authAccess = old;
+            return null;
+        }
+    }
+
     private void needLogin() {
         new android.app.AlertDialog.Builder(a)
                 .setTitle("请先登录")
