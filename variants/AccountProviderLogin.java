@@ -428,39 +428,57 @@ class AccountProviderImpl implements AccountProvider {
         return null;
     }
 
-    private void finishWebLogin(String token, final android.app.Dialog dlg) {
-        authRefresh = token;
-        authAccess = null;
-        String acc = refreshAuth();
-        if (acc == null) {
-            authAccess = token;
-            try {
-                String me = a.apiJson("GET", "/user", null);
-                JSONObject u = new JSONObject(me).optJSONObject("user");
-                if (u == null || u.optString("id", "").length() == 0) {
-                    authRefresh = null;
-                    authAccess = null;
-                    a.toast("网页登录没取到账号，请再试一次");
-                    return;
-                }
-                meId = u.optString("id");
-                meName = u.optString("name", "");
-                meRole = u.optString("role", "");
-                a.prefs.edit().putString("auth_access", token).putString("me_id", meId)
-                        .putString("me_name", meName).putString("me_role", meRole).apply();
-            } catch (Throwable e) {
-                authRefresh = null;
+    private void finishWebLogin(final String token, final android.app.Dialog dlg) {
+        // 网络请求必须在后台线程
+        new Thread(new Runnable() {
+            public void run() {
+                authRefresh = token;
                 authAccess = null;
-                String msg = String.valueOf(e.getMessage());
-                if (msg == null || "null".equals(msg)) msg = e.getClass().getSimpleName();
-                a.toast("网页登录失败：" + msg);
-                return;
+                String acc = refreshAuth();
+                if (acc == null) {
+                    authAccess = token;
+                    try {
+                        String me = a.apiJson("GET", "/user", null);
+                        JSONObject u = new JSONObject(me).optJSONObject("user");
+                        if (u == null || u.optString("id", "").length() == 0) {
+                            authRefresh = null;
+                            authAccess = null;
+                            fail(dlg, "网页登录没取到账号，请再试一次");
+                            return;
+                        }
+                        meId = u.optString("id");
+                        meName = u.optString("name", "");
+                        meRole = u.optString("role", "");
+                        a.prefs.edit().putString("auth_access", token).putString("me_id", meId)
+                                .putString("me_name", meName).putString("me_role", meRole).apply();
+                    } catch (Throwable e) {
+                        authRefresh = null;
+                        authAccess = null;
+                        String msg = String.valueOf(e.getMessage());
+                        if (msg == null || "null".equals(msg)) msg = e.getClass().getSimpleName();
+                        fail(dlg, msg);
+                        return;
+                    }
+                }
+                a.ui.post(new Runnable() {
+                    public void run() {
+                        try { dlg.dismiss(); } catch (Throwable e) { }
+                        fetchMe();
+                        a.refreshAccount();
+                        a.toast("登录成功");
+                    }
+                });
             }
-        }
-        try { dlg.dismiss(); } catch (Throwable e) { }
-        fetchMe();
-        a.refreshAccount();
-        a.toast("登录成功");
+        }).start();
+    }
+
+    private void fail(final android.app.Dialog dlg, final String msg) {
+        a.ui.post(new Runnable() {
+            public void run() {
+                try { dlg.dismiss(); } catch (Throwable e) { }
+                a.toast("网页登录失败：" + msg);
+            }
+        });
     }
 
     private void doLogin(final String email, final String pw, final Runnable onFail) {
