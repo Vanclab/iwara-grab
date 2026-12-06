@@ -316,6 +316,20 @@ class AccountProviderImpl implements AccountProvider {
 
         wv.addJavascriptInterface(new Bridge(), "ENI");
 
+        final String jsDeep =
+                "(function(){var o={token:null,ls:{},ck:document.cookie,idb:{}};" +
+                "try{o.token=localStorage.getItem('token');}catch(e){}" +
+                "try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o.ls[k]=String(localStorage.getItem(k)).slice(0,300);}}catch(e){}" +
+                "try{if(window.indexedDB&&indexedDB.databases){indexedDB.databases().then(function(dbs){" +
+                "var ps=dbs.map(function(db){return new Promise(function(res){" +
+                "var rq=indexedDB.open(db.name);rq.onsuccess=function(){var db2=rq.result;var names=db2.objectStoreNames;" +
+                "var vals={};var left=names.length;if(left===0){db2.close();res(vals);return;}" +
+                "for(var j=0;j<names.length;j++){(function(nm){var tx=db2.transaction(nm,'readonly');var st=tx.objectStore(nm);" +
+                "var cur=st.openCursor();cur.onsuccess=function(){var c=cur.result;if(c){vals[nm+':'+c.key]=JSON.stringify(c.value).slice(0,300);c.continue();}else{left--;if(left===0){db2.close();res(vals);}}};})(names[j]);}};" +
+                "rq.onerror=function(){res({});};});});" +
+                "Promise.all(ps).then(function(arr){for(var i=0;i<arr.length;i++){for(var k in arr[i]){o.idb[k]=arr[i][k];}}" +
+                "ENI.onStore(JSON.stringify(o));});}else{ENI.onStore(JSON.stringify(o));}}catch(e){ENI.onStore(JSON.stringify(o));}})();";
+
         final String jsLogin =
                 "(function(){if(window.__eniTried)return;window.__eniTried=true;" +
                 "fetch('https://api.iwara.tv/user/login',{method:'POST',credentials:'include'," +
@@ -344,12 +358,30 @@ class AccountProviderImpl implements AccountProvider {
             }
         });
 
+        LinearLayout btnRow = new LinearLayout(a);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button fetch = new Button(a);
+        a.styleFlat(fetch, "取回登录状态", 13);
+        fetch.setTextColor(a.cAccent());
+        fetch.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                bar.setText("正在读取登录状态…");
+                try {
+                    wv.evaluateJavascript(jsStore, null);
+                    wv.evaluateJavascript(jsDeep, null);
+                } catch (Throwable e) {
+                    bar.setText("读取失败：" + String.valueOf(e.getMessage()));
+                }
+            }
+        });
+        btnRow.addView(fetch, new LinearLayout.LayoutParams(0, a.dp(42), 1f));
         Button cancel = new Button(a);
         a.styleFlat(cancel, "取消", 13);
         cancel.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) { dlg.dismiss(); }
         });
-        wrap.addView(cancel);
+        btnRow.addView(cancel, new LinearLayout.LayoutParams(0, a.dp(42), 1f));
+        wrap.addView(btnRow);
 
         // 定时检查 localStorage 里的 token（SPA 登录后不一定跳转页面，靠这个兜底）
         final android.os.Handler poll = new android.os.Handler(android.os.Looper.getMainLooper());
