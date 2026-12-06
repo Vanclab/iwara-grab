@@ -143,6 +143,34 @@ class AccountProviderImpl implements AccountProvider {
                 LinearLayout.LayoutParams.MATCH_PARENT, a.dp(44));
         llp.topMargin = a.dp(10);
         box.addView(login, llp);
+        Button webLogin = new Button(a);
+        a.styleFlat(webLogin, "网页登录（可过验证码）", 13);
+        webLogin.setTextColor(a.cText());
+        android.graphics.drawable.GradientDrawable wbg = new android.graphics.drawable.GradientDrawable();
+        wbg.setColor(a.cCard());
+        wbg.setCornerRadius(a.dp(10));
+        webLogin.setBackground(wbg);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, a.dp(42));
+        wlp.topMargin = a.dp(8);
+        box.addView(webLogin, wlp);
+        webLogin.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                try {
+                    openWebLogin(email.getText().toString().trim(), pw.getText().toString());
+                } catch (Throwable e) {
+                    a.toast("打不开网页登录：" + String.valueOf(e.getMessage()));
+                }
+            }
+        });
+
+        TextView tip2 = new TextView(a);
+        tip2.setText("密码登录被 Iwara 限制时，用「网页登录」：在网页里过 Cloudflare 验证并登录，App 会自动取回登录状态。");
+        tip2.setTextSize(11);
+        tip2.setTextColor(a.cMuted());
+        tip2.setPadding(0, a.dp(8), 0, 0);
+        box.addView(tip2);
+
         login.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) {
                 if (login.getTag() != null) return;
@@ -160,6 +188,168 @@ class AccountProviderImpl implements AccountProvider {
                         });
             }
         });
+    }
+
+    /** 用 WebView 打开 iwara 登录页：能过 Cloudflare 验证码，登录后从页面里取回 token */
+    private void openWebLogin(final String email, final String pw) {
+        final android.app.Dialog dlg = new android.app.Dialog(a);
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout wrap = new LinearLayout(a);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackgroundColor(a.cBg());
+        wrap.setPadding(a.dp(8), a.dp(8), a.dp(8), a.dp(8));
+
+        TextView bar = new TextView(a);
+        bar.setText("网页登录 · 登录成功后会自动返回");
+        bar.setTextSize(13);
+        bar.setTextColor(a.cText());
+        bar.setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(8));
+        wrap.addView(bar);
+
+        final android.webkit.WebView wv = new android.webkit.WebView(a);
+        android.webkit.WebSettings ws = wv.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setDatabaseEnabled(true);
+        ws.setUserAgentString("Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36");
+        wrap.addView(wv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        final boolean[] done = new boolean[] { false };
+        final boolean[] apiTried = new boolean[] { false };
+
+        class Bridge {
+            @android.webkit.JavascriptInterface
+            public void onResult(final int status, final String body) {
+                a.ui.post(new Runnable() {
+                    public void run() {
+                        if (done[0]) return;
+                        try {
+                            JSONObject j = new JSONObject(body);
+                            String tok = j.optString("token", "");
+                            if (tok.length() == 0) tok = j.optString("accessToken", "");
+                            if (tok.length() > 0) {
+                                done[0] = true;
+                                finishWebLogin(tok, dlg);
+                            } else if (status == 429 || status == 403) {
+                                bar.setText("接口仍被限制（" + status + "），请直接在这个网页里手动登录");
+                            } else {
+                                bar.setText("接口返回：" + (status == 0 ? "网络错误" : String.valueOf(status))
+                                        + "，可在网页里手动登录");
+                            }
+                        } catch (Throwable e) {
+                            bar.setText("请在网页里手动登录，登录后会自动返回");
+                        }
+                    }
+                });
+            }
+
+            @android.webkit.JavascriptInterface
+            public void onStore(final String json) {
+                a.ui.post(new Runnable() {
+                    public void run() {
+                        if (done[0]) return;
+                        String tok = findJwt(json);
+                        if (tok != null) {
+                            done[0] = true;
+                            finishWebLogin(tok, dlg);
+                        }
+                    }
+                });
+            }
+        }
+
+        wv.addJavascriptInterface(new Bridge(), "ENI");
+
+        final String jsLogin =
+                "(function(){if(window.__eniTried)return;window.__eniTried=true;" +
+                "fetch('https://api.iwara.tv/user/login',{method:'POST',credentials:'include'," +
+                "headers:{'Content-Type':'application/json'}," +
+                "body:JSON.stringify({email:" + JSONObject.quote(email) + ",password:" + JSONObject.quote(pw) + "})})" +
+                ".then(function(r){return r.text().then(function(t){ENI.onResult(r.status,t);});})" +
+                ".catch(function(e){ENI.onResult(0,String(e));});})();";
+
+        final String jsStore =
+                "(function(){var o={ls:{},ck:document.cookie};" +
+                "try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o.ls[k]=localStorage.getItem(k);}}catch(e){}" +
+                "ENI.onStore(JSON.stringify(o));})();";
+
+        wv.setWebViewClient(new android.webkit.WebViewClient() {
+            public void onPageFinished(android.webkit.WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (done[0]) return;
+                view.evaluateJavascript(jsStore, null);
+                if (!apiTried[0] && url != null && url.contains("iwara.tv")
+                        && email.length() > 0 && pw.length() > 0) {
+                    apiTried[0] = true;
+                    view.evaluateJavascript(jsLogin, null);
+                }
+            }
+        });
+
+        Button cancel = new Button(a);
+        a.styleFlat(cancel, "取消", 13);
+        cancel.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) { dlg.dismiss(); }
+        });
+        wrap.addView(cancel);
+
+        dlg.setContentView(wrap);
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            public void onDismiss(DialogInterface d) {
+                try { wv.destroy(); } catch (Throwable e) { }
+            }
+        });
+        dlg.show();
+        android.view.Window win = dlg.getWindow();
+        if (win != null) {
+            win.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+        }
+        wv.loadUrl("https://www.iwara.tv/login");
+    }
+
+    /** 从 localStorage/cookie 的 JSON 里找出 JWT */
+    private String findJwt(String json) {
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                    "eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}")
+                    .matcher(json);
+            if (m.find()) return m.group();
+        } catch (Throwable e) { }
+        return null;
+    }
+
+    private void finishWebLogin(String token, final android.app.Dialog dlg) {
+        authRefresh = token;
+        String acc = refreshAuth();
+        if (acc == null) {
+            authAccess = token;
+            try {
+                String me = a.apiJson("GET", "/user", null);
+                JSONObject u = new JSONObject(me).optJSONObject("user");
+                if (u == null || u.optString("id", "").length() == 0) {
+                    authRefresh = null;
+                    authAccess = null;
+                    a.toast("网页登录没取到账号，请再试一次");
+                    return;
+                }
+                meId = u.optString("id");
+                meName = u.optString("name", "");
+                meRole = u.optString("role", "");
+                a.prefs.edit().putString("auth_access", token).putString("me_id", meId)
+                        .putString("me_name", meName).putString("me_role", meRole).apply();
+            } catch (Throwable e) {
+                authRefresh = null;
+                authAccess = null;
+                a.toast("网页登录失败：" + String.valueOf(e.getMessage()));
+                return;
+            }
+        }
+        try { dlg.dismiss(); } catch (Throwable e) { }
+        fetchMe();
+        a.refreshAccount();
+        a.toast("登录成功");
     }
 
     private void doLogin(final String email, final String pw, final Runnable onFail) {
@@ -213,7 +403,7 @@ class AccountProviderImpl implements AccountProvider {
                             } else if (s2.toLowerCase().contains("forbidden")
                                     || s2.toLowerCase().contains("toomany")
                                     || s2.contains("频繁")) {
-                                s2 = "试太多次被 Iwara 临时限制，等 10 分钟或换 4G 再登";
+                                s2 = "被 Iwara 限制，改用下面的「网页登录」";
                             } else {
                                 s2 = s2 + "（" + sec + "s）";
                             }
