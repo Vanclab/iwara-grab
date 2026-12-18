@@ -6,3 +6,7 @@ eni.keystore
 *.idsig
 src/com/eni/iwara/AccountProviderImpl.java
 data/
+
+# wrangler 本地状态
+.wrangler/
+node_modules/
