@@ -1,0 +1,10 @@
+name = "iwara-grab-update"
+main = "update.js"
+compatibility_date = "2024-11-01"
+
+[vars]
+GH_REPO = "Vanclab/iwara-grab"
+
+# 可选：提高 GitHub API 配额（免费额度 60 次/小时，不加也够）
+# [vars]
+# GH_TOKEN = "ghp_..."

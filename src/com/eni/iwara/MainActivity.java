@@ -173,6 +173,8 @@ public class MainActivity extends Activity {
     private int cSortSel() { return dark ? 0xFF6E6257 : 0xFFBDB3A6; }
 
     private static final String REPO = "Vanclab/iwara-grab";
+    /** 更新检查中转服务（Cloudflare Worker），为空则直连 GitHub */
+    private static final String UPDATE_PROXY = "https://iwara-grab-update.vanclab.workers.dev";
     // 本构建来自无登录分支：收藏/关注只存本机；更新走正式版通道
     private static final boolean DEV_CHANNEL = true;
     private static final String REPO_URL = "https://github.com/Vanclab/iwara-grab";
@@ -4711,30 +4713,52 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    Map<String, String> h = new HashMap<String, String>();
-                    h.put("Accept", "application/vnd.github+json");
-                    h.put("User-Agent", "iwara-grab");
-                    String body = httpText("https://api.github.com/repos/" + REPO + "/releases?per_page=30", h);
-                    JSONArray rels = new JSONArray(body);
-                    JSONObject o = null;
-                    for (int i = 0; i < rels.length(); i++) {
-                        JSONObject r = rels.getJSONObject(i);
-                        boolean pre = r.optBoolean("prerelease", false);
-                        if (pre == DEV_CHANNEL) { o = r; break; }
+                    boolean ok = false;
+                    // 先走 Cloudflare Worker（国内访问 GitHub 时通时不通），失败再直连 GitHub
+                    if (UPDATE_PROXY.length() > 0) {
+                        try {
+                            String ch = DEV_CHANNEL ? "login" : "stable";
+                            String body = httpText(UPDATE_PROXY + "/update?channel=" + ch, null);
+                            JSONObject w = new JSONObject(body);
+                            String tag = w.optString("tag", "");
+                            if (tag.length() > 0) {
+                                latestTag = tag;
+                                latestUrl = w.optString("html_url", REPO_URL);
+                                updateAssetUrl = w.optString("apk_url", "");
+                                if (updateAssetUrl.length() == 0) updateAssetUrl = null;
+                                updateAssetSize = w.optLong("apk_size", 0);
+                                ok = true;
+                            }
+                        } catch (Throwable e) {
+                            android.util.Log.w("iwaraUpdate", "proxy fail " + e);
+                        }
                     }
-                    if (o == null) throw new Exception(DEV_CHANNEL ? "没有预发布版本" : "没有正式版本");
-                    latestTag = o.optString("tag_name", "");
-                    latestUrl = o.optString("html_url", REPO_URL);
-                    updateAssetUrl = null;
-                    updateAssetSize = 0;
-                    JSONArray assets = o.optJSONArray("assets");
-                    if (assets != null) {
-                        for (int i = 0; i < assets.length(); i++) {
-                            JSONObject a = assets.getJSONObject(i);
-                            if (a.optString("name", "").endsWith(".apk")) {
-                                updateAssetUrl = a.optString("browser_download_url", "");
-                                updateAssetSize = a.optLong("size", 0);
-                                break;
+                    if (!ok) {
+                        Map<String, String> h = new HashMap<String, String>();
+                        h.put("Accept", "application/vnd.github+json");
+                        h.put("User-Agent", "iwara-grab");
+                        String body = httpText("https://api.github.com/repos/" + REPO + "/releases?per_page=30", h);
+                        JSONArray rels = new JSONArray(body);
+                        JSONObject o = null;
+                        for (int i = 0; i < rels.length(); i++) {
+                            JSONObject r = rels.getJSONObject(i);
+                            boolean pre = r.optBoolean("prerelease", false);
+                            if (pre == DEV_CHANNEL) { o = r; break; }
+                        }
+                        if (o == null) throw new Exception(DEV_CHANNEL ? "没有预发布版本" : "没有正式版本");
+                        latestTag = o.optString("tag_name", "");
+                        latestUrl = o.optString("html_url", REPO_URL);
+                        updateAssetUrl = null;
+                        updateAssetSize = 0;
+                        JSONArray assets = o.optJSONArray("assets");
+                        if (assets != null) {
+                            for (int i = 0; i < assets.length(); i++) {
+                                JSONObject a = assets.getJSONObject(i);
+                                if (a.optString("name", "").endsWith(".apk")) {
+                                    updateAssetUrl = a.optString("browser_download_url", "");
+                                    updateAssetSize = a.optLong("size", 0);
+                                    break;
+                                }
                             }
                         }
                     }
