@@ -174,7 +174,7 @@ public class MainActivity extends Activity {
 
     private static final String REPO = "Vanclab/iwara-grab";
     /** 更新检查中转服务（Cloudflare Worker），为空则直连 GitHub */
-    private static final String UPDATE_PROXY = "https://iwara-grab-update.vanclab.workers.dev";
+    private static final String UPDATE_PROXY = "https://iwara-grab-update.fanjiawei411.workers.dev";
     // 本构建来自无登录分支：收藏/关注只存本机；更新走正式版通道
     private static final boolean DEV_CHANNEL = true;
     private static final String REPO_URL = "https://github.com/Vanclab/iwara-grab";
