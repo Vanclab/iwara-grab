@@ -6891,9 +6891,9 @@ public class MainActivity extends Activity {
                 t1 = new TextView(MainActivity.this);
                 t1.setTextSize(13);
                 t1.setTextColor(cText());
-                t1.setLines(2);
+                t1.setMaxLines(2);
                 t1.setEllipsize(TextUtils.TruncateAt.END);
-                t1.setPadding(dp(8), dp(6), dp(8), 0);
+                t1.setPadding(dp(8), dp(5), dp(8), 0);
                 card.addView(t1);
 
                 t2 = new TextView(MainActivity.this);
