@@ -180,7 +180,7 @@ public class MainActivity extends Activity {
     private static final String REPO_URL = "https://github.com/Vanclab/iwara-grab";
     private View searchView;
     private EditText searchInput;
-    private ListView searchList;
+    private android.widget.AbsListView searchList;
     private SearchAdapter searchAdapter;
     private final List<VideoItem> results = new ArrayList<VideoItem>();
     static final Map<String, Bitmap> searchThumbs = new HashMap<String, Bitmap>();
@@ -5125,9 +5125,16 @@ public class MainActivity extends Activity {
         v.addView(loadingText);
 
         searchAdapter = new SearchAdapter();
-        searchList = new ListView(this);
-        searchList.setAdapter(searchAdapter);
-        searchList.setDividerHeight(1);
+        android.widget.GridView grid = new android.widget.GridView(this);
+        grid.setNumColumns(2);
+        grid.setHorizontalSpacing(dp(8));
+        grid.setVerticalSpacing(dp(10));
+        grid.setStretchMode(android.widget.GridView.STRETCH_COLUMN_WIDTH);
+        grid.setSelector(new android.graphics.drawable.ColorDrawable(0x00000000));
+        grid.setClipToPadding(false);
+        grid.setScrollingCacheEnabled(false);
+        grid.setAdapter(searchAdapter);
+        searchList = grid;
         v.addView(searchList, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -6734,7 +6741,8 @@ public class MainActivity extends Activity {
 
     class SearchAdapter extends BaseAdapter {
         private final List<VideoItem> data;
-        SearchAdapter() { data = results; }
+        private boolean grid = false;
+        SearchAdapter() { data = results; grid = true; }
         SearchAdapter(List<VideoItem> d) { data = d; }
         public int getCount() { return data.size(); }
         public Object getItem(int i) {
@@ -6743,6 +6751,7 @@ public class MainActivity extends Activity {
         public long getItemId(int i) { return i; }
 
         public View getView(int pos, View convert, ViewGroup parent) {
+            if (grid) return getGridView(pos, convert);
             LinearLayout row;
             ImageView img;
             TextView t1, t2;
@@ -6818,6 +6827,124 @@ public class MainActivity extends Activity {
             cb.setChecked(selectedIds.contains(it.id));
             return row;
         }
+        private int gridCoverHeight() {
+            try {
+                int w = getResources().getDisplayMetrics().widthPixels;
+                int cell = (w - dp(32) - dp(8)) / 2;
+                return Math.max(1, cell * 9 / 16);
+            } catch (Throwable e) {
+                return dp(96);
+            }
+        }
+
+        /** 两列卡片：封面 + 播放/点赞叠字 + 标题 + 作者 */
+        private View getGridView(int pos, View convert) {
+            LinearLayout card;
+            ImageView img;
+            TextView stat, t1, t2;
+            CheckBox cb;
+            if (convert == null) {
+                card = new LinearLayout(MainActivity.this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setColor(cCard());
+                bg.setCornerRadius(dp(10));
+                card.setBackground(bg);
+                card.setClipChildren(true);
+
+                FrameLayout cover = new FrameLayout(MainActivity.this);
+                img = new ImageView(MainActivity.this);
+                img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                img.setBackgroundColor(cPh());
+                cover.addView(img, new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT));
+
+                stat = new TextView(MainActivity.this);
+                stat.setTextSize(10);
+                stat.setTextColor(0xFFFFFFFF);
+                stat.setBackgroundColor(0x99000000);
+                stat.setPadding(dp(5), dp(2), dp(5), dp(2));
+                FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT);
+                slp.gravity = Gravity.BOTTOM | Gravity.START;
+                slp.leftMargin = dp(6);
+                slp.bottomMargin = dp(6);
+                cover.addView(stat, slp);
+
+                cb = new CheckBox(MainActivity.this);
+                cb.setClickable(false);
+                cb.setFocusable(false);
+                cb.setVisibility(View.GONE);
+                FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT);
+                clp.gravity = Gravity.TOP | Gravity.START;
+                clp.leftMargin = dp(2);
+                clp.topMargin = dp(2);
+                cover.addView(cb, clp);
+
+                card.addView(cover, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, gridCoverHeight()));
+
+                t1 = new TextView(MainActivity.this);
+                t1.setTextSize(13);
+                t1.setTextColor(cText());
+                t1.setLines(2);
+                t1.setEllipsize(TextUtils.TruncateAt.END);
+                t1.setPadding(dp(8), dp(6), dp(8), 0);
+                card.addView(t1);
+
+                t2 = new TextView(MainActivity.this);
+                t2.setTextSize(11);
+                t2.setTextColor(cMuted());
+                t2.setMaxLines(1);
+                t2.setEllipsize(TextUtils.TruncateAt.END);
+                t2.setPadding(dp(8), dp(4), dp(8), dp(8));
+                card.addView(t2);
+
+                card.setTag(new Object[] { cb, img, stat, t1, t2 });
+            } else {
+                card = (LinearLayout) convert;
+                Object[] tags = (Object[]) card.getTag();
+                cb = (CheckBox) tags[0];
+                img = (ImageView) tags[1];
+                stat = (TextView) tags[2];
+                t1 = (TextView) tags[3];
+                t2 = (TextView) tags[4];
+            }
+
+            VideoItem it;
+            try {
+                it = data.get(pos);
+            } catch (Throwable e) {
+                return card;
+            }
+            if (it == null) return card;
+            t1.setText(it.title);
+            t2.setText(it.uploader == null ? "" : it.uploader);
+            stat.setText("▶ " + fmtCount(it.views) + "   ♥ " + fmtCount(it.likes));
+            Bitmap bm = searchThumbs.get(it.id);
+            if (bm != null) img.setImageBitmap(bm);
+            else {
+                img.setImageDrawable(null);
+                requestThumb(it);
+            }
+            boolean showCb = selecting && "search".equals(selScope);
+            cb.setVisibility(showCb ? View.VISIBLE : View.GONE);
+            cb.setChecked(selectedIds.contains(it.id));
+            return card;
+        }
+
+        private String fmtCount(long n) {
+            if (n <= 0) return "0";
+            if (n >= 100000000L) return String.format("%.1f亿", n / 100000000.0);
+            if (n >= 10000L) return String.format("%.1f万", n / 10000.0);
+            if (n >= 1000L) return String.format("%.1fk", n / 1000.0);
+            return String.valueOf(n);
+        }
+
     }
 
     // ---------- 元数据 / 选档 ----------
