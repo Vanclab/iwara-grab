@@ -192,7 +192,7 @@ public class MainActivity extends Activity {
     private final List<VideoItem> allResults = new ArrayList<VideoItem>();
     private int pageIndex = 0;
     private Button page1, page2, page3, page4, page5;
-    private Button modeTitle, modeTag, modeAuthor, modeLink;
+    private Button modeBtn;
     private String searchMode = "title";
     private volatile String fetchPath = "videos";
     private volatile int knownTotal = -1;
@@ -249,7 +249,7 @@ public class MainActivity extends Activity {
     private static Bitmap THEME_SNAP;
     private static int THEME_OX = -1, THEME_OY = -1;
     private boolean serviceRunning = false;
-    private Button sortRel, sortDate, sortViews, sortLikes;
+    private Button sortBtn;
     private String searchSort = "relevance";
     private Handler jobTicker = null;
     private final Object workerLock = new Object();
@@ -5041,78 +5041,51 @@ public class MainActivity extends Activity {
             }
         });
 
-        LinearLayout modeRow = new LinearLayout(this);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        modeRow.setPadding(0, dp(8), 0, 0);
+        // 搜索模式 + 排序：两个并排的下拉按钮
+        LinearLayout switchRow = new LinearLayout(this);
+        switchRow.setOrientation(LinearLayout.HORIZONTAL);
+        switchRow.setPadding(0, dp(8), 0, 0);
 
-        modeTitle = new Button(this);
-        modeTag = new Button(this);
-        modeAuthor = new Button(this);
-        modeLink = new Button(this);
-        styleFlat(modeTitle, "标题", 13);
-        styleFlat(modeTag, "Tag", 13);
-        styleFlat(modeAuthor, "作者名", 13);
-        styleFlat(modeLink, "作者链接", 13);
-        LinearLayout.LayoutParams m0 = new LinearLayout.LayoutParams(0, dp(34), 1f);
-        m0.rightMargin = dp(6);
-        LinearLayout.LayoutParams m1 = new LinearLayout.LayoutParams(0, dp(34), 1f);
-        m1.rightMargin = dp(6);
-        LinearLayout.LayoutParams m2 = new LinearLayout.LayoutParams(0, dp(34), 1f);
-        m2.rightMargin = dp(6);
-        modeRow.addView(modeTitle, m0);
-        modeRow.addView(modeTag, m1);
-        modeRow.addView(modeAuthor, m2);
-        modeRow.addView(modeLink, new LinearLayout.LayoutParams(0, dp(34), 1f));
-        v.addView(modeRow);
+        modeBtn = new Button(this);
+        sortBtn = new Button(this);
+        styleFlat(modeBtn, "标题  ▼", 13);
+        styleFlat(sortBtn, "相关  ▼", 13);
+        modeBtn.setTextColor(cText());
+        sortBtn.setTextColor(cText());
+        modeBtn.setBackground(flatBg());
+        sortBtn.setBackground(flatBg());
+        LinearLayout.LayoutParams sw1 = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        sw1.rightMargin = dp(6);
+        switchRow.addView(modeBtn, sw1);
+        switchRow.addView(sortBtn, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        v.addView(switchRow);
 
-        LinearLayout sortRow = new LinearLayout(this);
-        sortRow.setOrientation(LinearLayout.HORIZONTAL);
-        sortRow.setPadding(0, dp(6), 0, 0);
-        sortRel = new Button(this);
-        sortDate = new Button(this);
-        sortViews = new Button(this);
-        sortLikes = new Button(this);
-        styleFlat(sortRel, "相关", 12);
-        styleFlat(sortDate, "最新", 12);
-        styleFlat(sortViews, "播放", 12);
-        styleFlat(sortLikes, "点赞", 12);
-        LinearLayout.LayoutParams s1 = new LinearLayout.LayoutParams(0, dp(30), 1f);
-        s1.rightMargin = dp(6);
-        LinearLayout.LayoutParams s2 = new LinearLayout.LayoutParams(0, dp(30), 1f);
-        s2.rightMargin = dp(6);
-        LinearLayout.LayoutParams s3 = new LinearLayout.LayoutParams(0, dp(30), 1f);
-        s3.rightMargin = dp(6);
-        sortRow.addView(sortRel, s1);
-        sortRow.addView(sortDate, s2);
-        sortRow.addView(sortViews, s3);
-        sortRow.addView(sortLikes, new LinearLayout.LayoutParams(0, dp(30), 1f));
-        v.addView(sortRow);
-        sortRel.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { setSort("relevance"); }
+        modeBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                showChooser("搜索模式", new String[] { "标题", "Tag", "作者名", "作者链接" },
+                        new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface dd, int w) {
+                                String[] keys = new String[] { "title", "tag", "author", "link" };
+                                if (w >= 0 && w < keys.length) {
+                                    searchMode = keys[w];
+                                    applyModeStyle();
+                                }
+                            }
+                        });
+            }
         });
-        sortDate.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { setSort("date"); }
-        });
-        sortViews.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { setSort("views"); }
-        });
-        sortLikes.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { setSort("likes"); }
+        sortBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) {
+                showChooser("排序", new String[] { "相关", "最新", "播放", "点赞" },
+                        new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface dd, int w) {
+                                String[] keys = new String[] { "relevance", "date", "views", "likes" };
+                                if (w >= 0 && w < keys.length) setSort(keys[w]);
+                            }
+                        });
+            }
         });
         applySortStyle();
-
-        modeTitle.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { searchMode = "title"; applyModeStyle(); }
-        });
-        modeTag.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { searchMode = "tag"; applyModeStyle(); }
-        });
-        modeAuthor.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { searchMode = "author"; applyModeStyle(); }
-        });
-        modeLink.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View x) { searchMode = "link"; applyModeStyle(); }
-        });
         applyModeStyle();
 
         go.setOnClickListener(new View.OnClickListener() {
@@ -6538,31 +6511,23 @@ public class MainActivity extends Activity {
     }
 
     private void applySortStyle() {
-        if (sortRel == null) return;
         try { prefs.edit().putString("ssort", searchSort).apply(); } catch (Throwable e) { }
-        Button[] all = new Button[] { sortRel, sortDate, sortViews, sortLikes };
-        String[] keys = new String[] { "relevance", "date", "views", "likes" };
-        for (int i = 0; i < all.length; i++) {
-            boolean on = keys[i].equals(searchSort);
-            android.graphics.drawable.GradientDrawable bg = flatBg();
-            if (on) bg.setColor(cSortSel());
-            all[i].setBackground(bg);
-            all[i].setTextColor(on ? cText() : cMuted());
-        }
+        if (sortBtn == null) return;
+        String label = "相关";
+        if ("date".equals(searchSort)) label = "最新";
+        else if ("views".equals(searchSort)) label = "播放";
+        else if ("likes".equals(searchSort)) label = "点赞";
+        sortBtn.setText(label + "  ▼");
     }
 
     private void applyModeStyle() {
-        if (modeTag == null) return;
         try { prefs.edit().putString("smode", searchMode).apply(); } catch (Throwable e) { }
-        Button[] all = new Button[] { modeTitle, modeTag, modeAuthor, modeLink };
-        String[] keys = new String[] { "title", "tag", "author", "link" };
-        for (int i = 0; i < all.length; i++) {
-            boolean on = keys[i].equals(searchMode);
-            android.graphics.drawable.GradientDrawable bg = flatBg();
-            if (on) bg.setColor(cAccent());
-            all[i].setBackground(bg);
-            all[i].setTextColor(on ? Color.WHITE : cText());
-        }
+        if (modeBtn == null) return;
+        String label = "标题";
+        if ("tag".equals(searchMode)) label = "Tag";
+        else if ("author".equals(searchMode)) label = "作者名";
+        else if ("link".equals(searchMode)) label = "作者链接";
+        modeBtn.setText(label + "  ▼");
     }
 
     /**
