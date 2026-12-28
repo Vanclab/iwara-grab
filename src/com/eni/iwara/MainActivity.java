@@ -200,6 +200,10 @@ public class MainActivity extends Activity {
     private String[] negTags = new String[0];
     private final Set<String> randomShown = new HashSet<String>();
     private final java.util.Random rnd = new java.util.Random();
+    private static final String[] PRESET_TAGS = {
+            "mmd", "koikatsu", "blender", "genshin_impact",
+            "blue_archive", "fate_grand_order", "honkai_star_rail", "vam"
+    };
     private String searchMode = "title";
     private volatile String fetchPath = "videos";
     private volatile int knownTotal = -1;
@@ -6203,15 +6207,37 @@ public class MainActivity extends Activity {
 
     private void showTagDialog(final boolean positive) {
         final String[] cur = positive ? posTags : negTags;
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(4));
+
         final EditText et = new EditText(this);
         et.setText(joinTags(cur));
         et.setHint("多个标签用逗号或空格分隔");
         et.setTextSize(14);
         et.setSingleLine(false);
+        box.addView(et);
+
+        TextView hint = new TextView(this);
+        hint.setText("点下面标签开关，也可以在上面手动输入");
+        hint.setTextSize(11);
+        hint.setTextColor(cMuted());
+        hint.setPadding(0, dp(6), 0, dp(6));
+        box.addView(hint);
+
+        final LinearLayout chipsBox = new LinearLayout(this);
+        chipsBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(chipsBox);
+
+        final java.util.Set<String> chosen = new java.util.LinkedHashSet<String>();
+        for (String t : splitTags(et.getText().toString())) chosen.add(t);
+
+        fillTagChips(chipsBox, chosen, et);
+
         new AlertDialog.Builder(this)
                 .setTitle(positive ? "正向标签（更倾向）" : "负向标签（排除）")
                 .setMessage(positive ? "命中的视频更容易被随机到" : "带这些标签的视频不会出现")
-                .setView(et)
+                .setView(box)
                 .setPositiveButton("确定", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) {
                         String[] tags = splitTags(et.getText().toString());
@@ -6225,6 +6251,119 @@ public class MainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 预设 chip + 当前已选 chip；点一下加入，再点移除 */
+    private void fillTagChips(final LinearLayout box, final java.util.Set<String> chosen,
+                              final EditText et) {
+        box.removeAllViews();
+        java.util.List<String> all = new ArrayList<String>();
+        for (String t : PRESET_TAGS) if (!all.contains(t)) all.add(t);
+        for (String t : chosen) if (!all.contains(t)) all.add(t);
+        int maxW = getResources().getDisplayMetrics().widthPixels - dp(72);
+        LinearLayout row = null;
+        int used = 0;
+        int gap = dp(6);
+        for (final String tag : all) {
+            boolean on = chosen.contains(tag);
+            TextView chip = new TextView(this);
+            chip.setText(tag);
+            chip.setTextSize(12);
+            chip.setSingleLine(true);
+            chip.setGravity(Gravity.CENTER);
+            chip.setIncludeFontPadding(false);
+            chip.setPadding(dp(10), dp(5), dp(10), dp(5));
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setCornerRadius(dp(13));
+            bg.setColor(on ? 0xFF9E9E9E : cCard());
+            chip.setBackground(bg);
+            chip.setTextColor(on ? 0xFFFFFFFF : cText());
+            chip.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    if (chosen.contains(tag)) chosen.remove(tag);
+                    else if (chosen.size() < 10) chosen.add(tag);
+                    et.setText(joinTags(chosen.toArray(new String[0])));
+                    fillTagChips(box, chosen, et);
+                }
+            });
+            int chipW = dp(tag.length() * 7 + 24);
+            if (row == null || used + chipW + gap > maxW) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                if (box.getChildCount() > 0) row.setPadding(0, gap, 0, 0);
+                box.addView(row);
+                used = 0;
+            } else {
+                used += gap;
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(28));
+            lp.rightMargin = gap;
+            row.addView(chip, lp);
+            used += chipW;
+        }
+    }
+
+    private static boolean hasTag(String[] tags, String tag) {
+        if (tags == null || tag == null) return false;
+        for (int i = 0; i < tags.length; i++) if (tag.equals(tags[i])) return true;
+        return false;
+    }
+
+    private static String[] addTag(String[] tags, String tag) {
+        if (hasTag(tags, tag)) return tags;
+        int n = tags == null ? 0 : tags.length;
+        if (n >= 10) return tags;
+        String[] out = new String[n + 1];
+        if (n > 0) System.arraycopy(tags, 0, out, 0, n);
+        out[n] = tag;
+        return out;
+    }
+
+    private static String[] removeTag(String[] tags, String tag) {
+        if (tags == null || !hasTag(tags, tag)) return tags;
+        List<String> out = new ArrayList<String>();
+        for (int i = 0; i < tags.length; i++) if (!tag.equals(tags[i])) out.add(tags[i]);
+        return out.toArray(new String[0]);
+    }
+
+    /** 详情页长按标签：加入/移出 正向/负向标签 */
+    private void showTagAction(final String id) {
+        final String tag = normTag(id);
+        if (tag.length() == 0) return;
+        final boolean inPos = hasTag(posTags, tag);
+        final boolean inNeg = hasTag(negTags, tag);
+        final String[] items = new String[] {
+                inPos ? "移出正向标签" : "加入正向标签",
+                inNeg ? "移出负向标签" : "加入负向标签"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("#" + tag)
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        if (w == 0) {
+                            if (inPos) posTags = removeTag(posTags, tag);
+                            else {
+                                posTags = addTag(posTags, tag);
+                                negTags = removeTag(negTags, tag);
+                            }
+                        } else {
+                            if (inNeg) negTags = removeTag(negTags, tag);
+                            else {
+                                negTags = addTag(negTags, tag);
+                                posTags = removeTag(posTags, tag);
+                            }
+                        }
+                        prefs.edit().putString("rtag_pos", joinTags(posTags))
+                                .putString("rtag_neg", joinTags(negTags)).apply();
+                        applyModeStyle();
+                        applySortStyle();
+                        if (randomMode) loadRandomFeed();
+                        toast(w == 0 ? (inPos ? "已移出正向：" : "已加入正向：") + tag
+                                : (inNeg ? "已移出负向：" : "已加入负向：") + tag);
+                    }
+                })
                 .show();
     }
 
@@ -6599,6 +6738,12 @@ public class MainActivity extends Activity {
             chip.setTextColor(colors[1]);
             chip.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) { searchTag(id); }
+            });
+            chip.setOnLongClickListener(new View.OnLongClickListener() {
+                public boolean onLongClick(View v) {
+                    showTagAction(id);
+                    return true;
+                }
             });
             int chipW = dp(id.length() * 7 + 22);
             int gap = dp(6);
