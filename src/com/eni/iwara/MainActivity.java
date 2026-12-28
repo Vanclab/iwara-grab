@@ -177,6 +177,9 @@ public class MainActivity extends Activity {
     private static final String REPO = "Vanclab/iwara-grab";
     /** 更新检查中转服务（Cloudflare Worker），为空则直连 GitHub */
     private static final String UPDATE_PROXY = "https://iwara-grab-update.fanjiawei411.workers.dev";
+    /** 随机推荐候选池（由 GitHub Actions 全量索引生成） */
+    private static final String RANDOM_POOL_URL =
+            "https://github.com/Vanclab/iwara-grab/releases/download/random-index/pool.json.gz";
     // 本构建来自无登录分支：收藏/关注只存本机；更新走正式版通道
     private static final boolean DEV_CHANNEL = false;
     private static final String REPO_URL = "https://github.com/Vanclab/iwara-grab";
@@ -199,6 +202,8 @@ public class MainActivity extends Activity {
     private String[] posTags = new String[0];
     private String[] negTags = new String[0];
     private final Set<String> randomShown = new HashSet<String>();
+    private List<VideoItem> randomPool;
+    private boolean poolDownloading = false;
     private final java.util.Random rnd = new java.util.Random();
     private static final String[][] PRESET_CATS = {
             { "制作软件", "mmdmotion", "koikatsu", "blender", "vam",
@@ -6511,6 +6516,69 @@ public class MainActivity extends Activity {
         return out;
     }
 
+    /** 读取本地候选池（首次会从 Release 下载） */
+    private boolean ensurePoolLocal() {
+        if (randomPool != null && randomPool.size() > 100) return true;
+        try {
+            File f = new File(getFilesDir(), "random_pool.gz");
+            if (!f.exists() || f.length() < 1000) return false;
+            java.io.InputStream in = new java.util.zip.GZIPInputStream(
+                    new java.io.BufferedInputStream(new java.io.FileInputStream(f)));
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            in.close();
+            JSONObject o = new JSONObject(new String(bo.toByteArray(), "UTF-8"));
+            JSONArray arr = o.optJSONArray("items");
+            if (arr == null || arr.length() < 100) return false;
+            List<VideoItem> list = parseItems(arr);
+            if (list.size() < 100) return false;
+            randomPool = list;
+            return true;
+        } catch (Throwable e) {
+            android.util.Log.w("iwaraRand", "pool load fail " + e);
+            return false;
+        }
+    }
+
+    /** 池子超过 6 小时就在后台更新一次 */
+    private void maybeRefreshPool() {
+        try {
+            File f = new File(getFilesDir(), "random_pool.gz");
+            long now = System.currentTimeMillis();
+            if (f.exists() && f.length() > 1000 && now - f.lastModified() < 6 * 3600000L) return;
+            if (poolDownloading) return;
+            poolDownloading = true;
+            new Thread(new Runnable() {
+                public void run() {
+                    Http r = null;
+                    try {
+                        r = open(RANDOM_POOL_URL, null);
+                        if (r.code == 200) {
+                            File tmp = new File(getFilesDir(), "random_pool.gz.tmp");
+                            java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp);
+                            byte[] buf = new byte[16384];
+                            int n;
+                            while ((n = r.body.read(buf)) > 0) fos.write(buf, 0, n);
+                            fos.close();
+                            File dst = new File(getFilesDir(), "random_pool.gz");
+                            if (dst.exists()) dst.delete();
+                            tmp.renameTo(dst);
+                            randomPool = null;
+                            android.util.Log.i("iwaraRand", "pool updated " + dst.length());
+                        }
+                    } catch (Throwable e) {
+                        android.util.Log.w("iwaraRand", "pool download fail " + e);
+                    } finally {
+                        try { if (r != null) r.close(); } catch (Throwable e) { }
+                        poolDownloading = false;
+                    }
+                }
+            }).start();
+        } catch (Throwable e) { }
+    }
+
     private void loadRandomFeed() {
         if (randomLoading) return;
         randomLoading = true;
@@ -6525,26 +6593,38 @@ public class MainActivity extends Activity {
                 List<VideoItem> got = new ArrayList<VideoItem>();
                 String err = null;
                 try {
-                    List<VideoItem> pool = new ArrayList<VideoItem>();
-                    int tries = 0;
-                    while (pool.size() < 100 && tries < 4) {
-                        tries++;
-                        try {
-                            int page = rnd.nextInt(600);
-                            String body = apiJson("GET",
-                                    "/videos?limit=50&sort=date&page=" + page, null);
-                            JSONObject j = new JSONObject(body);
-                            JSONArray arr = j.optJSONArray("results");
-                            if (arr == null) continue;
-                            pool.addAll(parseItems(arr));
-                        } catch (Throwable e) {
-                            android.util.Log.w("iwaraRand", "page fail " + e);
+                    // 1) 本地候选池（全历史索引，秒出）
+                    if (ensurePoolLocal() && randomPool != null) {
+                        got = weightedSample(randomPool, 30, pos, neg);
+                        if (got.size() < 6) {
+                            randomShown.clear();
+                            got = weightedSample(randomPool, 30, pos, neg);
                         }
                     }
-                    got = weightedSample(pool, 30, pos, neg);
+                    // 2) 没有池子时回退：随机翻页
+                    if (got.isEmpty()) {
+                        List<VideoItem> pool = new ArrayList<VideoItem>();
+                        int tries = 0;
+                        while (pool.size() < 100 && tries < 4) {
+                            tries++;
+                            try {
+                                int page = rnd.nextInt(600);
+                                String body = apiJson("GET",
+                                        "/videos?limit=50&sort=date&page=" + page, null);
+                                JSONObject j = new JSONObject(body);
+                                JSONArray arr = j.optJSONArray("results");
+                                if (arr == null) continue;
+                                pool.addAll(parseItems(arr));
+                            } catch (Throwable e) {
+                                android.util.Log.w("iwaraRand", "page fail " + e);
+                            }
+                        }
+                        got = weightedSample(pool, 30, pos, neg);
+                    }
                 } catch (Throwable e) {
                     err = String.valueOf(e.getMessage());
                 }
+                maybeRefreshPool();
                 final List<VideoItem> fin = got;
                 final String ferr = err;
                 ui.post(new Runnable() {
