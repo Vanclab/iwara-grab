@@ -129,6 +129,8 @@ public class MainActivity extends Activity {
     private boolean inSubPage = false;
     private TextView setDirText, setCacheText, setStreamCacheText, setVersionText, setLatestText;
     private LinearLayout histRow;
+    private LinearLayout searchRow;
+    private android.widget.PopupWindow histPopup;
     private Button updateBtn;
     private volatile String latestTag = null;
     private volatile String latestUrl = null;
@@ -2502,6 +2504,7 @@ public class MainActivity extends Activity {
     }
 
     void showTab(int i) {
+        dismissHistory();
         curTab = i;
         subBackTab = -1;
         // 切换主标签时，先关掉所有二级页面
@@ -5025,18 +5028,18 @@ public class MainActivity extends Activity {
         go.setBackground(flatBg());
         row.addView(go, new LinearLayout.LayoutParams(dp(76), dp(40)));
         v.addView(row);
+        searchRow = row;
 
-        // 最近搜索
-        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
-        hs.setHorizontalScrollBarEnabled(false);
-        hs.setPadding(0, dp(6), 0, 0);
-        histRow = new LinearLayout(this);
-        histRow.setOrientation(LinearLayout.HORIZONTAL);
-        hs.addView(histRow, new android.widget.HorizontalScrollView.LayoutParams(
-                android.widget.HorizontalScrollView.LayoutParams.WRAP_CONTENT,
-                android.widget.HorizontalScrollView.LayoutParams.WRAP_CONTENT));
-        v.addView(hs);
-        refreshHistory();
+        // 点搜索框弹出历史（类似浏览器的下拉建议）
+        searchInput.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) { showHistoryPopup(); }
+        });
+        searchInput.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            public void onFocusChange(View vw, boolean has) {
+                if (has) showHistoryPopup();
+                else dismissHistory();
+            }
+        });
 
         LinearLayout modeRow = new LinearLayout(this);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -6003,32 +6006,118 @@ public class MainActivity extends Activity {
     }
 
     private void refreshHistory() {
-        if (histRow == null) return;
-        histRow.removeAllViews();
+        // 只在弹窗打开时实时刷新内容
+        if (histPopup != null && histPopup.isShowing()) showHistoryPopup();
+    }
+
+    private void dismissHistory() {
         try {
+            if (histPopup != null && histPopup.isShowing()) histPopup.dismiss();
+        } catch (Throwable e) { }
+    }
+
+    /** 搜索框下方的历史记录下拉（像浏览器地址栏那样） */
+    private void showHistoryPopup() {
+        try {
+            dismissHistory();
+            if (searchRow == null || searchInput == null) return;
             JSONArray a = new JSONArray(prefs.getString("shist", "[]"));
+            if (a.length() == 0) return;
+
+            LinearLayout panel = new LinearLayout(this);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setBackgroundColor(cCard());
+            panel.setPadding(dp(2), dp(4), dp(2), dp(4));
+
+            final android.widget.ScrollView sc = new android.widget.ScrollView(this);
+            sc.setVerticalScrollBarEnabled(true);
+            LinearLayout list = new LinearLayout(this);
+            list.setOrientation(LinearLayout.VERTICAL);
+            int rows = 0;
             for (int i = 0; i < a.length(); i++) {
                 final String q = a.optString(i, "");
                 if (q.length() == 0) continue;
-                TextView chip = new TextView(this);
-                chip.setText(q);
-                chip.setTextSize(12);
-                chip.setTextColor(cText2());
-                android.graphics.drawable.GradientDrawable bg = flatBg();
-                bg.setCornerRadius(dp(14));
-                chip.setBackground(bg);
-                chip.setPadding(dp(12), dp(5), dp(12), dp(5));
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT, dp(30));
-                clp.rightMargin = dp(6);
-                chip.setOnClickListener(new View.OnClickListener() {
+                rows++;
+                LinearLayout item = new LinearLayout(this);
+                item.setOrientation(LinearLayout.HORIZONTAL);
+                item.setGravity(Gravity.CENTER_VERTICAL);
+                item.setPadding(dp(12), dp(9), dp(12), dp(9));
+
+                TextView clock = new TextView(this);
+                clock.setText("↻");
+                clock.setTextSize(14);
+                clock.setTextColor(cMuted());
+                item.addView(clock);
+
+                TextView tv = new TextView(this);
+                tv.setText(q);
+                tv.setTextSize(14);
+                tv.setTextColor(cText());
+                tv.setSingleLine(true);
+                tv.setEllipsize(TextUtils.TruncateAt.END);
+                tv.setPadding(dp(10), 0, 0, 0);
+                item.addView(tv, new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView arrow = new TextView(this);
+                arrow.setText("↖");
+                arrow.setTextSize(14);
+                arrow.setTextColor(cMuted());
+                item.addView(arrow);
+
+                item.setOnClickListener(new View.OnClickListener() {
                     public void onClick(View x) {
+                        dismissHistory();
                         if (searchInput != null) searchInput.setText(q);
                         doSearch(q, false);
                     }
                 });
-                histRow.addView(chip, clp);
+                list.addView(item, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
             }
+            if (rows == 0) return;
+
+            // 底部清空
+            TextView clear = new TextView(this);
+            clear.setText("清空搜索历史");
+            clear.setTextSize(12);
+            clear.setTextColor(cAccent());
+            clear.setGravity(Gravity.CENTER);
+            clear.setPadding(0, dp(9), 0, dp(9));
+            clear.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View x) {
+                    prefs.edit().remove("shist").apply();
+                    dismissHistory();
+                }
+            });
+            list.addView(clear, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            sc.addView(list);
+            int h = Math.min(dp(22 + rows * 44), dp(360));
+            panel.addView(sc, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, h));
+
+            int w = Math.max(searchRow.getWidth(),
+                    Math.max(dp(220), searchInput.getWidth()));
+            if (w <= 0) w = getResources().getDisplayMetrics().widthPixels - dp(32);
+            android.widget.PopupWindow pw = new android.widget.PopupWindow(
+                    panel, w, LinearLayout.LayoutParams.WRAP_CONTENT, false);
+            pw.setOutsideTouchable(true);
+            pw.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+            pw.setTouchInterceptor(new View.OnTouchListener() {
+                public boolean onTouch(View vv, android.view.MotionEvent ev) {
+                    if (ev.getAction() == android.view.MotionEvent.ACTION_OUTSIDE) {
+                        dismissHistory();
+                        return true;
+                    }
+                    return false;
+                }
+            });
+            pw.showAsDropDown(searchRow, 0, dp(6));
+            histPopup = pw;
         } catch (Throwable e) { }
     }
 
@@ -6040,7 +6129,7 @@ public class MainActivity extends Activity {
             JSONArray old = new JSONArray(prefs.getString("shist", "[]"));
             JSONArray a = new JSONArray();
             a.put(q);
-            for (int i = 0; i < old.length() && a.length() < 8; i++) {
+            for (int i = 0; i < old.length() && a.length() < 30; i++) {
                 String v = old.optString(i, "");
                 if (v.length() == 0 || v.equals(q)) continue;
                 a.put(v);
@@ -6052,6 +6141,7 @@ public class MainActivity extends Activity {
 
     private void doSearch(final String text, final boolean more) {
         if (more) { loadVideos(lastFilter, lastLabel, true); return; }
+        dismissHistory();
         final String q = text == null ? "" : text.trim();
         if (q.length() == 0) { toast("先输入点东西"); return; }
         lastQuery = q;
