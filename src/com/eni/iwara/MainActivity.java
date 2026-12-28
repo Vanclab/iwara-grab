@@ -5124,6 +5124,10 @@ public class MainActivity extends Activity {
         loadingText.setVisibility(View.GONE);
         v.addView(loadingText);
 
+        View gridGap = new View(this);
+        v.addView(gridGap, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(10)));
+
         searchAdapter = new SearchAdapter();
         android.widget.GridView grid = new android.widget.GridView(this);
         grid.setNumColumns(2);
