@@ -200,9 +200,19 @@ public class MainActivity extends Activity {
     private String[] negTags = new String[0];
     private final Set<String> randomShown = new HashSet<String>();
     private final java.util.Random rnd = new java.util.Random();
-    private static final String[] PRESET_TAGS = {
-            "mmd", "koikatsu", "blender", "genshin_impact",
-            "blue_archive", "fate_grand_order", "honkai_star_rail", "vam"
+    private static final String[][] PRESET_CATS = {
+            { "制作软件", "mmdmotion", "koikatsu", "blender", "vam",
+                    "honey_select", "daz_3d", "unity", "ray_mmd" },
+            { "玩法", "blowjob", "footjob", "paizuri", "handjob", "anal",
+                    "creampie", "bondage", "tentacle", "futanari", "yuri" },
+            { "身体特征", "big_boobs", "huge_breasts", "small_breasts", "thick_thighs",
+                    "dark_skin", "glasses", "long_hair", "short_hair", "ponytail",
+                    "blonde_hair", "black_hair", "white_hair", "pink_hair", "blue_hair" },
+            { "服装/耳朵", "school_uniform", "maid", "bikini", "lingerie",
+                    "stockings", "pantyhose", "fox_ears", "cat_ears", "elf" },
+            { "出处", "genshin_impact", "blue_archive", "fate_grand_order",
+                    "honkai_star_rail", "azur_lane", "nikke", "arknights",
+                    "original_character", "touhou", "vocaloid" }
     };
     private String searchMode = "title";
     private volatile String fetchPath = "videos";
@@ -6227,7 +6237,11 @@ public class MainActivity extends Activity {
 
         final LinearLayout chipsBox = new LinearLayout(this);
         chipsBox.setOrientation(LinearLayout.VERTICAL);
-        box.addView(chipsBox);
+        android.widget.ScrollView sc = new android.widget.ScrollView(this);
+        sc.setVerticalScrollBarEnabled(true);
+        sc.addView(chipsBox);
+        box.addView(sc, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(300)));
 
         final java.util.Set<String> chosen = new java.util.LinkedHashSet<String>();
         for (String t : splitTags(et.getText().toString())) chosen.add(t);
@@ -6254,18 +6268,48 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** 预设 chip + 当前已选 chip；点一下加入，再点移除 */
+    /** 分类预设 chip + 当前已选 chip；点一下加入，再点移除 */
     private void fillTagChips(final LinearLayout box, final java.util.Set<String> chosen,
                               final EditText et) {
         box.removeAllViews();
-        java.util.List<String> all = new ArrayList<String>();
-        for (String t : PRESET_TAGS) if (!all.contains(t)) all.add(t);
-        for (String t : chosen) if (!all.contains(t)) all.add(t);
+        java.util.Set<String> listed = new java.util.HashSet<String>();
+        for (int c = 0; c < PRESET_CATS.length; c++) {
+            String[] cat = PRESET_CATS[c];
+            java.util.List<String> tags = new ArrayList<String>();
+            for (int i = 1; i < cat.length; i++) {
+                if (listed.add(cat[i])) tags.add(cat[i]);
+            }
+            if (tags.isEmpty()) continue;
+            TextView head = new TextView(this);
+            head.setText(cat[0]);
+            head.setTextSize(11);
+            head.setTextColor(cMuted());
+            head.setPadding(0, dp(8), 0, dp(2));
+            box.addView(head);
+            addChipFlow(box, tags, chosen, et);
+        }
+        java.util.List<String> extra = new ArrayList<String>();
+        for (String t : chosen) if (!listed.contains(t)) extra.add(t);
+        if (!extra.isEmpty()) {
+            TextView head = new TextView(this);
+            head.setText("已选 / 自定义");
+            head.setTextSize(11);
+            head.setTextColor(cMuted());
+            head.setPadding(0, dp(8), 0, dp(2));
+            box.addView(head);
+            addChipFlow(box, extra, chosen, et);
+        }
+    }
+
+    /** 把一组标签按宽度换行排成 chips */
+    private void addChipFlow(final LinearLayout box, final java.util.List<String> tags,
+                             final java.util.Set<String> chosen, final EditText et) {
         int maxW = getResources().getDisplayMetrics().widthPixels - dp(72);
         LinearLayout row = null;
         int used = 0;
         int gap = dp(6);
-        for (final String tag : all) {
+        boolean first = true;
+        for (final String tag : tags) {
             boolean on = chosen.contains(tag);
             TextView chip = new TextView(this);
             chip.setText(tag);
@@ -6291,7 +6335,8 @@ public class MainActivity extends Activity {
             if (row == null || used + chipW + gap > maxW) {
                 row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
-                if (box.getChildCount() > 0) row.setPadding(0, gap, 0, 0);
+                if (!first) row.setPadding(0, gap, 0, 0);
+                first = false;
                 box.addView(row);
                 used = 0;
             } else {
