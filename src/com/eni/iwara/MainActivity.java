@@ -193,6 +193,13 @@ public class MainActivity extends Activity {
     private int pageIndex = 0;
     private Button page1, page2, page3, page4, page5;
     private Button modeBtn;
+    private boolean randomMode = false;
+    private View randomBar;
+    private boolean randomLoading = false;
+    private String[] posTags = new String[0];
+    private String[] negTags = new String[0];
+    private final Set<String> randomShown = new HashSet<String>();
+    private final java.util.Random rnd = new java.util.Random();
     private String searchMode = "title";
     private volatile String fetchPath = "videos";
     private volatile int knownTotal = -1;
@@ -504,6 +511,7 @@ public class MainActivity extends Activity {
         installCrashGuard();
         searchMode = prefs.getString("smode", "title");
         searchSort = prefs.getString("ssort", "relevance");
+        loadTagPrefs();
         loadQueue();
         showTab(0);
 
@@ -547,6 +555,7 @@ public class MainActivity extends Activity {
         INSTANCE = this;
         searchMode = prefs.getString("smode", "title");
         searchSort = prefs.getString("ssort", "relevance");
+        loadTagPrefs();
         loadQueue();
         dlQ = prefs.getString("dlQ", "Source");
         stQ = prefs.getString("stQ", "540");
@@ -2541,6 +2550,11 @@ public class MainActivity extends Activity {
         if (tabRank != null) tabRank.setActive(i == 2);
         if (tabMe != null) tabMe.setActive(i == 3);
         if (tabSet != null) tabSet.setActive(i == 4);
+        if (i == 1) {
+            if (searchInput != null && searchInput.getText().toString().trim().length() == 0) {
+                enterRandomMode();
+            }
+        }
         if (i == 2) {
             if (rankResults.isEmpty() && !loadRankCache(rankWindow)) runRanking();
         }
@@ -4978,6 +4992,7 @@ public class MainActivity extends Activity {
 
     static class VideoItem {
         String id, title, uploader, thumb, date, avatar;
+        String tags = "";
         long likes, views;
     }
 
@@ -5010,6 +5025,11 @@ public class MainActivity extends Activity {
             public void onTextChanged(CharSequence c, int a, int b, int d) { }
             public void afterTextChanged(android.text.Editable ed) {
                 try { prefs.edit().putString("stext", ed.toString()).apply(); } catch (Throwable e) { }
+                if (ed.toString().trim().length() == 0 && curTab == 1
+                        && searchAdapter != null && searchView != null
+                        && searchView.getVisibility() == View.VISIBLE) {
+                    enterRandomMode();
+                }
             }
         });
         searchInput.setTextSize(14);
@@ -5062,6 +5082,7 @@ public class MainActivity extends Activity {
 
         modeBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) {
+                if (randomMode) { showTagDialog(true); return; }
                 showChooser("搜索模式", new String[] { "标题", "Tag", "作者名", "作者链接" },
                         new DialogInterface.OnClickListener() {
                             public void onClick(DialogInterface dd, int w) {
@@ -5076,6 +5097,7 @@ public class MainActivity extends Activity {
         });
         sortBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View x) {
+                if (randomMode) { showTagDialog(false); return; }
                 showChooser("排序", new String[] { "相关", "最新", "播放", "点赞" },
                         new DialogInterface.OnClickListener() {
                             public void onClick(DialogInterface dd, int w) {
@@ -5085,6 +5107,28 @@ public class MainActivity extends Activity {
                         });
             }
         });
+
+        randomBar = new LinearLayout(this);
+        ((LinearLayout) randomBar).setOrientation(LinearLayout.HORIZONTAL);
+        ((LinearLayout) randomBar).setGravity(Gravity.CENTER_VERTICAL);
+        ((LinearLayout) randomBar).setPadding(0, dp(8), 0, 0);
+        TextView rl = new TextView(this);
+        rl.setText("随机推荐");
+        rl.setTextSize(13);
+        rl.setTextColor(cMuted());
+        ((LinearLayout) randomBar).addView(rl, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button moreBtn = new Button(this);
+        styleFlat(moreBtn, "换一批", 13);
+        moreBtn.setTextColor(cText());
+        moreBtn.setBackground(flatBg());
+        ((LinearLayout) randomBar).addView(moreBtn,
+                new LinearLayout.LayoutParams(dp(88), dp(34)));
+        moreBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View x) { loadRandomFeed(); }
+        });
+        randomBar.setVisibility(View.GONE);
+        v.addView(randomBar);
         applySortStyle();
         applyModeStyle();
 
@@ -6112,9 +6156,242 @@ public class MainActivity extends Activity {
         } catch (Throwable e) { }
     }
 
+    // ---------- 随机推荐（搜索框为空时） ----------
+
+    private void loadTagPrefs() {
+        posTags = splitTags(prefs.getString("rtag_pos", ""));
+        negTags = splitTags(prefs.getString("rtag_neg", ""));
+    }
+
+    private static String normTag(String t) {
+        if (t == null) return "";
+        t = t.trim().toLowerCase();
+        while (t.startsWith("#")) t = t.substring(1);
+        t = t.replaceAll("\\s+", "_");
+        return t;
+    }
+
+    private static String[] splitTags(String raw) {
+        if (raw == null) return new String[0];
+        String[] parts = raw.split("[,，\\s]+");
+        List<String> out = new ArrayList<String>();
+        for (int i = 0; i < parts.length; i++) {
+            String t = normTag(parts[i]);
+            if (t.length() == 0 || out.contains(t)) continue;
+            out.add(t);
+            if (out.size() >= 10) break;
+        }
+        return out.toArray(new String[0]);
+    }
+
+    private static String joinTags(String[] tags) {
+        if (tags == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < tags.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(tags[i]);
+        }
+        return sb.toString();
+    }
+
+    private static String tagLabel(String prefix, String[] tags) {
+        if (tags == null || tags.length == 0) return prefix + "标签  ▼";
+        String s = joinTags(tags);
+        if (s.length() > 14) s = s.substring(0, 14) + "…";
+        return prefix + ": " + s + " ▼";
+    }
+
+    private void showTagDialog(final boolean positive) {
+        final String[] cur = positive ? posTags : negTags;
+        final EditText et = new EditText(this);
+        et.setText(joinTags(cur));
+        et.setHint("多个标签用逗号或空格分隔");
+        et.setTextSize(14);
+        et.setSingleLine(false);
+        new AlertDialog.Builder(this)
+                .setTitle(positive ? "正向标签（更倾向）" : "负向标签（排除）")
+                .setMessage(positive ? "命中的视频更容易被随机到" : "带这些标签的视频不会出现")
+                .setView(et)
+                .setPositiveButton("确定", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        String[] tags = splitTags(et.getText().toString());
+                        if (positive) posTags = tags;
+                        else negTags = tags;
+                        prefs.edit().putString(positive ? "rtag_pos" : "rtag_neg",
+                                joinTags(tags)).apply();
+                        applyModeStyle();
+                        applySortStyle();
+                        if (randomMode) loadRandomFeed();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void enterRandomMode() {
+        if (randomMode || searchAdapter == null) return;
+        randomMode = true;
+        if (randomBar != null) randomBar.setVisibility(View.VISIBLE);
+        if (pagerBar != null) pagerBar.setVisibility(View.GONE);
+        applyModeStyle();
+        applySortStyle();
+        loadRandomFeed();
+    }
+
+    private void exitRandomMode() {
+        if (!randomMode) return;
+        randomMode = false;
+        if (randomBar != null) randomBar.setVisibility(View.GONE);
+        applyModeStyle();
+        applySortStyle();
+    }
+
+    private double ageDays(String date) {
+        try {
+            java.text.SimpleDateFormat f = new java.text.SimpleDateFormat(
+                    "yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US);
+            f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            java.util.Date d = f.parse(date);
+            return (System.currentTimeMillis() - d.getTime()) / 86400000.0;
+        } catch (Throwable e) {
+            return 30;
+        }
+    }
+
+    /** 基础分（新鲜度/播放/点赞）+ 正标签加分，命中负标签直接 0 */
+    private double scoreVideo(VideoItem it, String[] pos, String[] neg) {
+        if (it == null) return 0;
+        double days = ageDays(it.date);
+        double F = 0.30 + 0.70 * Math.exp(-Math.max(0, days) / 90.0);
+        double P = Math.min(1.0, Math.log10(1 + Math.max(0, it.views)) / 6.0);
+        double L = Math.min(1.0, Math.log10(1 + Math.max(0, it.likes)) / 5.0);
+        double s = 0.35 * F + 0.35 * P + 0.30 * L;
+        String tags = "," + (it.tags == null ? "" : it.tags) + ",";
+        if (neg != null) {
+            for (int i = 0; i < neg.length; i++) {
+                if (neg[i].length() > 0 && tags.contains("," + neg[i] + ",")) return 0;
+            }
+        }
+        int hit = 0;
+        if (pos != null) {
+            for (int i = 0; i < pos.length; i++) {
+                if (pos[i].length() > 0 && tags.contains("," + pos[i] + ",")) hit++;
+            }
+        }
+        s += Math.min(0.45, 0.15 * hit);
+        return s;
+    }
+
+    private List<VideoItem> weightedSample(List<VideoItem> pool, int want,
+                                           String[] pos, String[] neg) {
+        List<VideoItem> cand = new ArrayList<VideoItem>();
+        List<Double> w = new ArrayList<Double>();
+        Set<String> seen = new HashSet<String>();
+        for (int i = 0; i < pool.size(); i++) {
+            VideoItem it = pool.get(i);
+            if (it == null || it.id == null || it.id.length() == 0) continue;
+            if (!seen.add(it.id)) continue;
+            if (randomShown.contains(it.id)) continue;
+            double sc = scoreVideo(it, pos, neg);
+            if (sc <= 0) continue;
+            cand.add(it);
+            w.add(Math.pow(sc, 3));
+        }
+        List<VideoItem> out = new ArrayList<VideoItem>();
+        Map<String, Integer> perAuthor = new HashMap<String, Integer>();
+        while (out.size() < want && !cand.isEmpty()) {
+            double total = 0;
+            for (int i = 0; i < w.size(); i++) total += w.get(i);
+            if (total <= 0) break;
+            double r = rnd.nextDouble() * total;
+            int idx = 0;
+            while (idx < w.size() - 1 && r > w.get(idx)) {
+                r -= w.get(idx);
+                idx++;
+            }
+            VideoItem pick = cand.get(idx);
+            String au = pick.uploader == null ? "" : pick.uploader;
+            Integer c = perAuthor.get(au);
+            if (c != null && c >= 2) {
+                cand.remove(idx);
+                w.remove(idx);
+                continue;
+            }
+            perAuthor.put(au, c == null ? 1 : c + 1);
+            out.add(pick);
+            cand.remove(idx);
+            w.remove(idx);
+        }
+        for (int i = 0; i < out.size(); i++) randomShown.add(out.get(i).id);
+        if (randomShown.size() > 400) randomShown.clear();
+        return out;
+    }
+
+    private void loadRandomFeed() {
+        if (randomLoading) return;
+        randomLoading = true;
+        if (loadingText != null) {
+            loadingText.setVisibility(View.VISIBLE);
+            loadingText.setText("随机挑选中…");
+        }
+        final String[] pos = posTags;
+        final String[] neg = negTags;
+        new Thread(new Runnable() {
+            public void run() {
+                List<VideoItem> got = new ArrayList<VideoItem>();
+                String err = null;
+                try {
+                    List<VideoItem> pool = new ArrayList<VideoItem>();
+                    int tries = 0;
+                    while (pool.size() < 100 && tries < 4) {
+                        tries++;
+                        try {
+                            int page = rnd.nextInt(600);
+                            String body = apiJson("GET",
+                                    "/videos?limit=50&sort=date&page=" + page, null);
+                            JSONObject j = new JSONObject(body);
+                            JSONArray arr = j.optJSONArray("results");
+                            if (arr == null) continue;
+                            pool.addAll(parseItems(arr));
+                        } catch (Throwable e) {
+                            android.util.Log.w("iwaraRand", "page fail " + e);
+                        }
+                    }
+                    got = weightedSample(pool, 30, pos, neg);
+                } catch (Throwable e) {
+                    err = String.valueOf(e.getMessage());
+                }
+                final List<VideoItem> fin = got;
+                final String ferr = err;
+                ui.post(new Runnable() {
+                    public void run() {
+                        randomLoading = false;
+                        if (!randomMode) return;
+                        if (loadingText != null) loadingText.setVisibility(View.GONE);
+                        if (fin.isEmpty()) {
+                            toast(ferr != null ? ("加载失败：" + ferr) : "没有符合条件的视频，换个标签试试");
+                            return;
+                        }
+                        selecting = false;
+                        selectedIds.clear();
+                        refreshSelection();
+                        results.clear();
+                        allResults.clear();
+                        results.addAll(fin);
+                        allResults.addAll(fin);
+                        if (searchAdapter != null) searchAdapter.notifyDataSetChanged();
+                        if (pagerBar != null) pagerBar.setVisibility(View.GONE);
+                        loadSearchThumbs();
+                    }
+                });
+            }
+        }).start();
+    }
+
     private void doSearch(final String text, final boolean more) {
         if (more) { loadVideos(lastFilter, lastLabel, true); return; }
         dismissHistory();
+        exitRandomMode();
         final String q = text == null ? "" : text.trim();
         if (q.length() == 0) { toast("先输入点东西"); return; }
         lastQuery = q;
@@ -6513,6 +6790,10 @@ public class MainActivity extends Activity {
     private void applySortStyle() {
         try { prefs.edit().putString("ssort", searchSort).apply(); } catch (Throwable e) { }
         if (sortBtn == null) return;
+        if (randomMode) {
+            sortBtn.setText(tagLabel("－负", negTags));
+            return;
+        }
         String label = "相关";
         if ("date".equals(searchSort)) label = "最新";
         else if ("views".equals(searchSort)) label = "播放";
@@ -6523,6 +6804,10 @@ public class MainActivity extends Activity {
     private void applyModeStyle() {
         try { prefs.edit().putString("smode", searchMode).apply(); } catch (Throwable e) { }
         if (modeBtn == null) return;
+        if (randomMode) {
+            modeBtn.setText(tagLabel("＋正", posTags));
+            return;
+        }
         String label = "标题";
         if ("tag".equals(searchMode)) label = "Tag";
         else if ("author".equals(searchMode)) label = "作者名";
@@ -6746,6 +7031,19 @@ public class MainActivity extends Activity {
             it.date = o.optString("createdAt");
             it.likes = o.optLong("numLikes", 0);
             it.views = o.optLong("numViews", 0);
+            JSONArray ta = o.optJSONArray("tags");
+            if (ta != null) {
+                StringBuilder sb = new StringBuilder();
+                for (int j = 0; j < ta.length(); j++) {
+                    JSONObject t = ta.optJSONObject(j);
+                    if (t == null) continue;
+                    String tid = t.optString("id", "");
+                    if (tid.length() == 0) continue;
+                    if (sb.length() > 0) sb.append(',');
+                    sb.append(tid.toLowerCase());
+                }
+                it.tags = sb.toString();
+            }
             Object f = o.opt("file");
             if (f instanceof JSONObject) {
                 String fid = ((JSONObject) f).optString("id");
