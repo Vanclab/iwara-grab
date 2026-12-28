@@ -1,0 +1,52 @@
+name: random-index
+
+on:
+  schedule:
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "auto / incremental / full"
+        default: "auto"
+      max_pages:
+        description: "本次最多抓多少页"
+        default: "800"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: random-index
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: no-login
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Download previous state
+        run: |
+          mkdir -p state
+          gh release download random-index --pattern 'index.json.gz' --dir state || true
+      - name: Build index
+        run: |
+          python3 tools/build_index.py \
+            --mode "${{ inputs.mode || 'auto' }}" \
+            --max-pages "${{ inputs.max_pages || '800' }}" \
+            --sleep 1.0 \
+            --dir state
+      - name: Publish index
+        run: |
+          if ! gh release view random-index >/dev/null 2>&1; then
+            gh release create random-index --title "random-index" \
+              --notes "随机推荐索引（自动更新）" || true
+          fi
+          gh release upload random-index state/index.json.gz state/pool.json.gz --clobber
+          ls -lh state/
